@@ -1,0 +1,41 @@
+{
+  "name": "open-skydive-desktop",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Open desktop assistant prototype with screen context, voice input, and user-approved computer actions.",
+  "main": "dist/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "tsc -w",
+    "build": "tsc",
+    "package": "electron-builder"
+  },
+  "dependencies": {
+    "@nut-tree/nut-js": "^4.2.6",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2"
+  },
+  "build": {
+    "appId": "dev.open-skydive.desktop",
+    "productName": "Open Skydive",
+    "files": [
+      "dist/**/*",
+      "renderer.html",
+      "renderer.js"
+    ],
+    "mac": {
+      "target": "dmg"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage"
+    }
+  }
+}
