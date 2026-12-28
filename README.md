@@ -1,22 +1,28 @@
 # Open Skydive
 
-An open source desktop assistant prototype inspired by real-time computer-use tools. It accepts typed or spoken requests, captures screen context, asks a configurable vision model for a short action plan, shows the plan for review, then runs approved clicks, typing, key presses, and scrolling.
+An independent open source desktop assistant for macOS, Windows, and Linux. It accepts typed or spoken instructions, captures screen context, asks a multimodal model for one small action at a time, and visibly controls the desktop until the task finishes or you stop it. Completed responses can also be read aloud through the operating system’s speech service.
 
-## Current prototype
+The project is inspired by computer-use assistants. It is not affiliated with OpenAI and does not use the Skydive name as a product brand.
 
-- Electron desktop shell with screen preview and screenshot refresh
-- Typed requests and speech input where browser speech recognition is supported
-- OpenAI-compatible vision chat endpoint configuration (NVIDIA NIM defaults)
-- Human review before computer actions; stop button; bounded action count
-- macOS, Windows, Linux packaging targets (native input dependency may require platform-specific setup)
+## What works in this build
 
-This is an early prototype, not a complete Skydive replacement. Live continuous video/voice, streaming interruption while planning, robust app-specific grounding, annotations, and broad safety evaluations remain to be built. The current screenshot refresh is manual, and voice recognition depends on the platform/runtime.
+- Electron desktop app with an automatically refreshed screen preview
+- Typed instructions and microphone recording with audio transcription through the configured model; review the transcript before starting the task
+- Optional local speech readout for completed responses
+- NVIDIA NIM OpenAI-compatible chat endpoint, with editable endpoint and model settings
+- API key encryption through the operating system secure storage
+- Iterative screenshot → next action → execution loop
+- Visible progress and action log, Stop control, 24-step task cap, bounded typing and scrolling
+- Input validation and task-level blocks for sending, publishing, purchases, deleting, and sensitive settings
+- macOS, Windows, and Linux package targets; Linux desktop control currently requires X11 (Wayland is not supported by the input library)
+
+This remains an early release. It does not yet have full live streaming while a person is speaking, app-specific accessibility/DOM grounding, broad benchmark coverage, or signed/notarized installer builds. NVIDIA’s free hosted endpoints can have changing availability, quotas, and terms. An endpoint that supports image and audio inputs is required for the default experience.
 
 ## Requirements
 
-- Node.js 20+
-- NVIDIA Developer account/API key for NVIDIA-hosted model calls, subject to current endpoint quotas and terms
-- macOS, Windows, or Linux desktop session with screen-capture and accessibility/input permissions
+- Node.js 22 or later
+- NVIDIA API key with access to a multimodal endpoint
+- Desktop operating-system screen-recording and accessibility/input permissions
 
 ## Setup
 
@@ -25,18 +31,39 @@ npm install
 cp .env.example .env
 ```
 
-Set `NVIDIA_API_KEY` in `.env`. Verify the selected model is enabled for your NVIDIA account and supports image input. Set `NVIDIA_MODEL` and `NVIDIA_BASE_URL` to an available compatible endpoint as needed.
+You can enter the endpoint, model ID, and API key in **Settings** after opening the app. The key is encrypted with OS secure storage. For development, the optional `.env` file can also supply `NVIDIA_API_KEY`, `NVIDIA_BASE_URL`, and `NVIDIA_MODEL`; it is ignored by Git.
+
+Default model:
+
+```text
+nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+```
+
+The default model was selected because NVIDIA currently lists it with image and audio input and a free prototype endpoint. Endpoint availability can change. Select a currently available multimodal model in Settings if this default is unavailable.
 
 ```sh
 npm run build
+npm test
 npm start
 ```
 
-The API key stays in the local `.env` and is never intended to be committed. Keep `.env` out of screenshots and issue reports.
+Build platform packages with `npm run package` after installing dependencies. Native input permissions and packaging may require platform-specific setup.
 
-## Safety and privacy
+## Screen, microphone, and key privacy
 
-The app sends a screenshot to the configured model service only when you click **Make a plan**. Screen contents can include private information; close sensitive windows before use. Review the proposed actions before running them. Do not use this prototype to enter credentials, approve payments, send messages, delete files, or change account/security settings. Model output is untrusted. The stop button interrupts between actions, so a currently executing input event may finish first.
+- Screen images are sent to the configured model only while a task is running. The preview itself remains local.
+- Microphone audio is recorded only after you click the microphone button. It is sent to the configured model for transcription after recording stops.
+- The model provider receives this content under its API terms. Do not use the app with private or sensitive screen/audio content unless you accept those terms.
+- API keys entered in Settings are encrypted using OS secure storage and are not included in the repository.
+- Stop interrupts the current model request when possible and prevents additional actions. A native input event already in progress may finish.
+
+## Safety
+
+The agent validates each action and limits a task to 24 steps. It blocks common high-impact request words, but that filter and model instruction are not a complete safety guarantee. Review the screen while it works. Do not use this build for payments, account changes, credential entry, publishing, sending messages, or deletion.
+
+## Development status
+
+Version 0.2.0 is a working prototype, not a stable release. The repository will track platform builds, model compatibility, test coverage, and issues as these are verified. Reports with the OS, app version, selected model, and exact error (without API keys or private screenshots) are especially useful.
 
 ## License
 

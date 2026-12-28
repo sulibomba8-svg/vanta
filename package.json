@@ -1,22 +1,27 @@
 {
   "name": "open-skydive-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
-  "description": "Open desktop assistant prototype with screen context, voice input, and user-approved computer actions.",
+  "description": "Independent open source desktop assistant with screen understanding, voice input, and visible computer actions.",
   "main": "dist/main.js",
   "scripts": {
     "start": "electron .",
     "dev": "tsc -w",
     "build": "tsc",
-    "package": "electron-builder"
+    "package": "electron-builder",
+    "postinstall": "electron-builder install-app-deps",
+    "dist:mac": "electron-builder --mac dmg zip",
+    "dist:win": "electron-builder --win nsis",
+    "dist:linux": "electron-builder --linux AppImage",
+    "test": "npm run build && node --test agent-core.test.js"
   },
   "dependencies": {
-    "@nut-tree/nut-js": "^4.2.6",
-    "dotenv": "^16.4.7"
+    "dotenv": "^16.4.7",
+    "@nut-tree-fork/nut-js": "^4.2.6"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "electron": "^34.0.0",
+    "electron": "^45.7.0",
     "electron-builder": "^25.1.8",
     "typescript": "^5.7.2"
   },
@@ -29,7 +34,11 @@
       "renderer.js"
     ],
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Open Skydive records speech only after you press the microphone button.",
+        "NSScreenCaptureUsageDescription": "Open Skydive reads your screen so it can follow your requested desktop task."
+      }
     },
     "win": {
       "target": "nsis"
@@ -37,5 +46,8 @@
     "linux": {
       "target": "AppImage"
     }
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
