@@ -10,9 +10,9 @@
     "build": "tsc",
     "package": "electron-builder",
     "postinstall": "electron-builder install-app-deps",
-    "dist:mac": "electron-builder --mac dmg zip",
-    "dist:win": "electron-builder --win nsis",
-    "dist:linux": "electron-builder --linux AppImage",
+    "dist:mac": "electron-builder --mac dmg zip --publish never",
+    "dist:win": "electron-builder --win nsis --publish never",
+    "dist:linux": "electron-builder --linux AppImage --publish never",
     "test": "npm run build && node --test agent-core.test.js"
   },
   "dependencies": {
@@ -28,11 +28,7 @@
   "build": {
     "appId": "dev.open-skydive.desktop",
     "productName": "Open Skydive",
-    "files": [
-      "dist/**/*",
-      "renderer.html",
-      "renderer.js"
-    ],
+    "files": ["dist/**/*", "renderer.html", "renderer.js"],
     "mac": {
       "target": "dmg",
       "extendInfo": {
@@ -40,14 +36,8 @@
         "NSScreenCaptureUsageDescription": "Open Skydive reads your screen so it can follow your requested desktop task."
       }
     },
-    "win": {
-      "target": "nsis"
-    },
-    "linux": {
-      "target": "AppImage"
-    }
+    "win": { "target": "nsis" },
+    "linux": { "target": "AppImage" }
   },
-  "engines": {
-    "node": ">=22"
-  }
+  "engines": { "node": ">=22" }
 }
