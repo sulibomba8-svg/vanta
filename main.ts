@@ -62,6 +62,13 @@ function createWindow() {
       sandbox: true,
     },
   });
+  mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
+    callback(webContents === mainWindow?.webContents && permission === 'media');
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
   mainWindow.loadFile(path.join(__dirname, '../renderer.html'));
 }
 
@@ -182,11 +189,13 @@ async function runAction(action: Action) {
     if (action.direction === 'up') return mouse.scrollUp(action.amount);
     return mouse.scrollDown(action.amount);
   }
+  if (action.type !== 'key') throw new Error('Unsupported action type.');
   const parts = action.key.split('+').map((part) => part.trim());
-  const keys = parts.map((part) => keyMap[part] ?? (Key as any)[part]);
-  if (keys.some((key) => !key)) throw new Error(`Unsupported keyboard shortcut: ${action.key}`);
-  await keyboard.pressKey(...keys);
-  await keyboard.releaseKey(...keys);
+  const keys: Array<Key | undefined> = parts.map((part: string) => keyMap[part] ?? (Key as unknown as Record<string, Key>)[part]);
+  if (keys.some((key: Key | undefined) => key === undefined)) throw new Error(`Unsupported keyboard shortcut: ${action.key}`);
+  const validKeys = keys as Key[];
+  await keyboard.pressKey(...validKeys);
+  await keyboard.releaseKey(...validKeys);
 }
 
 ipcMain.handle('settings:get', () => {

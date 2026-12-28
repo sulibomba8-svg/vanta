@@ -137,6 +137,9 @@ $('#forgetKey').addEventListener('click', () => {
   $('#apiKey').value = '';
   $('#secureNote').textContent = 'The saved key will be removed when you save these settings.';
 });
+$('#apiKey').addEventListener('input', () => {
+  if ($('#apiKey').value) forgetSavedKey = false;
+});
 $('#testSettings').addEventListener('click', async () => {
   const button = $('#testSettings');
   button.disabled = true;
