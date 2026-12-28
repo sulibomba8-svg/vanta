@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isHighRiskInstruction, normalizeAction, parseModelJson } = require('../dist/agent-core.js');
+const { isHighRiskInstruction, normalizeAction, parseModelJson } = require('./dist/agent-core.js');
 
 test('parses plain and fenced model JSON', () => {
   assert.deepEqual(parseModelJson('{"done":true}'), { done: true });
