@@ -3,12 +3,131 @@ import Vision
 import Carbon
 import AVFoundation
 import Speech
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import Security
 import ApplicationServices
 import LocalAuthentication
 import CryptoKit
 import ServiceManagement
+import CoreMedia
+import CoreImage
+import CoreVideo
+
+// A bounded, on-demand ScreenCaptureKit stream. The user-selected filter is
+// passed through unchanged, so the OS remains responsible for authorization.
+private final class OneFrameCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    // Every mutable property is accessed only on this serial queue.
+    private let queue = DispatchQueue(label: "dev.vanta.capture-frame", qos: .userInitiated)
+    private var stream: SCStream?
+    private var completion: CheckedContinuation<CGImage, Error>?
+    private var finished = false
+    private var started = false
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    func capture(filter: SCContentFilter, config: SCStreamConfiguration) async throws -> CGImage {
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    guard !self.finished else { continuation.resume(throwing: CancellationError()); return }
+                    self.completion = continuation
+                    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+                    self.stream = stream
+                    do {
+                        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
+                        stream.startCapture { error in
+                            self.queue.async {
+                                if let error { self.stream = nil; self.finish(.failure(error)); return }
+                                self.started = true
+                                if self.finished { stream.stopCapture { _ in }; self.stream = nil }
+                            }
+                        }
+                        self.queue.asyncAfter(deadline: .now() + 5) {
+                            self.finish(.failure(VantaError(message: "Screen stream timed out after 5 seconds.")))
+                        }
+                    } catch { self.finish(.failure(error)) }
+                }
+            }
+        }, onCancel: { self.queue.async { self.finish(.failure(CancellationError())) } })
+    }
+
+    private func finish(_ result: Result<CGImage, Error>) {
+        guard !finished else { return }
+        finished = true
+        let continuation = completion; completion = nil
+        if started { stream?.stopCapture { _ in }; stream = nil }
+        // If startCapture is still pending its callback will stop the stream.
+        continuation?.resume(with: result)
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard !finished, type == .screen, CMSampleBufferIsValid(sampleBuffer),
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let number = attachments.first?[.status] as? Int,
+              number == SCFrameStatus.complete.rawValue,
+              let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let image = CIImage(cvPixelBuffer: pixels)
+        guard let frame = Self.context.createCGImage(image, from: image.extent) else { return }
+        finish(.success(frame))
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { self.finish(.failure(error)) }
+    }
+}
+
+private final class CaptureDeadline<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<T, Error>?
+    private var continuation: CheckedContinuation<T, Error>?
+
+    private func install(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        if let result { lock.unlock(); continuation.resume(with: result) }
+        else { self.continuation = continuation; lock.unlock() }
+    }
+    private func finish(_ result: Result<T, Error>) {
+        lock.lock()
+        guard self.result == nil else { lock.unlock(); return }
+        self.result = result
+        let continuation = self.continuation; self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+    private var pending: Bool { lock.lock(); defer { lock.unlock() }; return result == nil }
+    @MainActor func run(label: String, operation: @escaping @MainActor () async throws -> T) async throws -> T {
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                install(continuation)
+                Task { @MainActor in
+                    guard self.pending else { return }
+                    do { self.finish(.success(try await operation())) }
+                    catch { self.finish(.failure(error)) }
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 4) {
+                    self.finish(.failure(VantaError(message: label + " timed out.")))
+                }
+            }
+        }, onCancel: { self.finish(.failure(CancellationError())) })
+    }
+}
+
+private enum ScreenCaptureIssue: LocalizedError {
+    case permission, noDisplay, targetChanged, pickerDisplayChanged, invalidFrame
+    var errorDescription: String? {
+        switch self {
+        case .permission: return "macOS has not authorized this Vanta copy. Use the eye to select a display with Apple's sharing picker, or enable persistent Screen Recording in Settings."
+        case .noDisplay: return "No matching display is available. Reconnect your display or select it again."
+        case .targetChanged: return "The active window changed during capture. Refocus it and try again."
+        case .pickerDisplayChanged: return "That window is on a different display. Use General → Select display to share that display."
+        case .invalidFrame: return "Screen capture returned an empty or invalid image."
+        }
+    }
+    static func isPermission(_ error: Error) -> Bool {
+        if let issue = error as? ScreenCaptureIssue, case .permission = issue { return true }
+        let e = error as NSError
+        return e.domain == SCStreamErrorDomain && (e.code == -3801 || e.code == -3803)
+    }
+}
 
 struct VantaError: LocalizedError {
     let message: String
@@ -135,6 +254,28 @@ enum AppLauncher {
         guard !value.isEmpty, value.count <= 100,
               !value.contains("/"), !value.contains("\\"), !value.contains(":"), !value.contains(";") else { return nil }
         return value
+    }
+
+    static func requestedCloseName(_ text: String) -> String? {
+        let pattern = #"(?i)^\s*(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:close|quit|exit)\s+(?:the\s+)?(.+?)(?:\s+app(?:lication)?)?(?:\s+please)?[.!?]?\s*$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        let name = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 100, !name.contains("/"), !name.contains(":"), !name.contains(";"), !name.contains("\\") else { return nil }
+        return name
+    }
+
+    @MainActor static func activeApp(_ name: String) -> NSRunningApplication? {
+        let aliases = ["brave": "Brave Browser", "chrome": "Google Chrome", "settings": "System Settings"]
+        let target = aliases[name.lowercased()] ?? (name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name)
+        let matches = NSWorkspace.shared.runningApplications.filter { app in
+            guard app.activationPolicy == .regular, !app.isTerminated,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  app.bundleIdentifier != "com.apple.finder" else { return false }
+            return [app.localizedName ?? "", app.bundleIdentifier ?? "", app.bundleURL?.deletingPathExtension().lastPathComponent ?? ""].contains { $0.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     @MainActor static func resolve(_ name: String) -> URL? {
@@ -465,11 +606,12 @@ final class IslandPanel: NSPanel {
 }
 
 @MainActor
-final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, AVSpeechSynthesizerDelegate {
+final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, AVSpeechSynthesizerDelegate, SCContentSharingPickerObserver {
     private let panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 312, height: 40),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    private let settingsButton = NSButton()
     private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
     private let status = NSTextField(labelWithString: "Ready")
     private let brand = NSTextField(labelWithString: "Vanta")
@@ -549,6 +691,17 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 
     private var expanded = false, voiceOn = false, screenOn = false, busy = false
     private var screenChecking = false
+    private var pickerSelecting = false
+    private var preferPickerRecovery = false
+    private var pickerFilter: SCContentFilter?
+    private var pickerDisplayID: CGDirectDisplayID?
+    private var screenFailure: String?
+    private var captureMethod = "Not tested"
+    private var captureMilliseconds: Int?
+    private var settingsStatusItem: NSStatusItem?
+    private var menuLogoActivity = false
+    private var nonStreamingModels: Set<String> = []
+    private var testCaptureTask: Task<Void, Never>?
     private var trustedMode = false
     private var trustAuthGeneration = 0
     private var trustContext: LAContext?
@@ -656,7 +809,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             throw VantaError(message: "Appearance preferences missing.")
         }
         guard AppLauncher.resolve("Notes") != nil else { throw VantaError(message: "Native app discovery failed.") }
-        guard menuLogo().isTemplate, menuLogo().size.width == 18,
+        guard !menuLogo().isTemplate, menuLogo().size.width == 20, settingsButton.action == #selector(toggleSettings),
               cancelTaskButton.title == "Cancel task", clearQueueButton.title == "Clear queue" else {
             throw VantaError(message: "Menu logo or queue controls missing.")
         }
@@ -674,7 +827,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         editingEndpoint = configuredEndpoint; editingKey = savedKey
         loadAppearance()
         let defaults = UserDefaults.standard
-        reasoningMode = defaults.object(forKey: "reasoningMode") == nil ? 1 : max(0, min(2, defaults.integer(forKey: "reasoningMode")))
+        reasoningMode = defaults.object(forKey: "reasoningMode") == nil ? 0 : max(0, min(2, defaults.integer(forKey: "reasoningMode")))
         rememberConversation = defaults.bool(forKey: "rememberConversation")
         screenOCR = defaults.object(forKey: "screenOCR") == nil || defaults.bool(forKey: "screenOCR")
         if rememberConversation, let saved = defaults.array(forKey: "rememberedConversation") as? [[String: String]] {
@@ -703,7 +856,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         panel.orderFrontRegardless()
         VantaUpdater.acknowledgeLaunch()
         // Restore intent only when the OS already authorizes it. Never prompt at launch.
-        if screenWanted, CGPreflightScreenCaptureAccess() { enableScreen(interactive: false) }
+        if screenWanted { enableScreen(interactive: false) }
         if handsFreeWanted, !pushToTalk,
            AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
            SFSpeechRecognizer.authorizationStatus() == .authorized {
@@ -753,20 +906,38 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         panel.makeFirstResponder(prompt)
     }
 
-    private func menuLogo() -> NSImage {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            NSColor.black.setStroke()
+    private func menuLogo(active: Bool = false) -> NSImage {
+        if let url = Bundle.main.url(forResource: "VantaIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: url) {
+            icon.size = NSSize(width: 20, height: 20)
+            icon.isTemplate = false; icon.accessibilityDescription = "Vanta"
+            guard active else { return icon }
+            let animated = NSImage(size: icon.size, flipped: false) { rect in
+                icon.draw(in: rect)
+                NSColor(calibratedWhite: 0.12, alpha: 0.9).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 14, y: 13, width: 6, height: 6)).fill()
+                NSColor(calibratedRed: 0.55, green: 0.91, blue: 0.85, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 15, y: 14, width: 4, height: 4)).fill()
+                return true
+            }
+            animated.isTemplate = false; animated.accessibilityDescription = "Vanta active"
+            return animated
+        }
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
+            let badge = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 18, height: 18), xRadius: 5, yRadius: 5)
+            NSGradient(starting: NSColor(calibratedRed: 0.46, green: 0.38, blue: 0.78, alpha: 1), ending: NSColor(calibratedRed: 0.12, green: 0.10, blue: 0.24, alpha: 1))?.draw(in: badge, angle: -90)
+            NSColor.white.withAlphaComponent(0.92).setStroke()
             let mark = NSBezierPath()
             mark.lineWidth = 4
             mark.lineCapStyle = .round
             mark.lineJoinStyle = .round
-            mark.move(to: NSPoint(x: 3.4, y: 13.9))
-            mark.line(to: NSPoint(x: 9, y: 4.2))
-            mark.line(to: NSPoint(x: 14.6, y: 13.9))
+            mark.move(to: NSPoint(x: 4.7, y: 14.5))
+            mark.line(to: NSPoint(x: 10, y: 5))
+            mark.line(to: NSPoint(x: 15.3, y: 14.5))
             mark.stroke()
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = false
         image.accessibilityDescription = "Vanta"
         return image
     }
@@ -790,6 +961,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         item.menu = menu
         statusItem = item
+        let gear = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        gear.button?.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Vanta settings")
+        gear.button?.target = self
+        gear.button?.action = #selector(toggleSettings)
+        gear.button?.toolTip = "Vanta settings"
+        gear.button?.setAccessibilityLabel("Vanta settings")
+        settingsStatusItem = gear
     }
 
     private func icon(_ button: NSButton, symbol: String, label: String, action: Selector) {
@@ -858,7 +1036,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         icon(stopButton, symbol: "stop.fill", label: "Stop session", action: #selector(stopAll))
         icon(trustButton, symbol: "shield", label: "Enable Trusted Mode", action: #selector(toggleTrustedMode))
         icon(expandButton, symbol: "chevron.down", label: "Expand conversation", action: #selector(toggleExpanded))
-        let headerStack = NSStackView(views: [dot, labels, mic, screen, trustButton, stopButton, expandButton])
+        icon(settingsButton, symbol: "gearshape", label: "Settings", action: #selector(toggleSettings))
+        let headerStack = NSStackView(views: [dot, labels, mic, screen, trustButton, stopButton, settingsButton, expandButton])
         headerStack.spacing = 5
         headerStack.alignment = .centerY
         headerStack.translatesAutoresizingMaskIntoConstraints = false
@@ -869,8 +1048,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             headerStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)
         ])
-        for b in [mic, screen, trustButton, stopButton, expandButton] {
-            b.widthAnchor.constraint(equalToConstant: 25).isActive = true
+        for b in [mic, screen, trustButton, stopButton, settingsButton, expandButton] {
+            b.widthAnchor.constraint(equalToConstant: 23).isActive = true
             b.heightAnchor.constraint(equalToConstant: 29).isActive = true
         }
 
@@ -916,8 +1095,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         rejectButton.title = "Reject"
         rejectButton.bezelStyle = .rounded
         rejectButton.target = self; rejectButton.action = #selector(reject)
-        let gear = button("Settings", action: #selector(openSettings))
-        let actions = NSStackView(views: [approveButton, rejectButton, gear, button("Copy", action: #selector(copyReply)), button("History", action: #selector(showHistory)), button("Activity", action: #selector(showActivity))])
+        let actions = NSStackView(views: [approveButton, rejectButton, button("Copy", action: #selector(copyReply)), button("History", action: #selector(showHistory)), button("Activity", action: #selector(showActivity))])
         for item in actions.arrangedSubviews { item.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
         actions.spacing = 8
         actions.alignment = .centerY
@@ -1255,7 +1433,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         launchAtLoginToggle.target = self; launchAtLoginToggle.action = #selector(loginPreferenceChanged)
         let general = settingsTab("General", views: [NSTextField(labelWithString: "About"), aboutStatus,
                     NSTextField(labelWithString: "Permissions"),
-                    button("Screen permission", action: #selector(requestScreenPermission)),
+                    button("Select display (macOS picker)", action: #selector(selectDisplay)),
+                    button("Test screen capture", action: #selector(testScreenCapture)),
+                    button("Enable persistent screen access", action: #selector(requestScreenPermission)),
                     button("Open Screen Settings", action: #selector(openScreenSettings)),
                     button("Input permission", action: #selector(requestInputPermission)),
                     button("Check permissions", action: #selector(checkPermissions)), generalStatus, launchAtLoginToggle,
@@ -1335,7 +1515,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 
     private func placeIsland() {
         let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-        let size = NSSize(width: 312, height: expanded ? 278 : 40)
+        let size = NSSize(width: expanded ? 420 : 312, height: expanded ? 378 : 40)
         let x = islandPosition == 1 ? bounds.minX + 10 : islandPosition == 2 ? bounds.maxX - size.width - 10 : bounds.midX - size.width / 2
         panel.setFrame(NSRect(x: x, y: bounds.maxY - size.height - 8,
                               width: size.width, height: size.height), display: true)
@@ -1524,6 +1704,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func changeStatus(_ text: String) {
         status.stringValue = trustedMode ? "Auto · " + text : text
         status.toolTip = trustedMode ? "Trusted Mode active · " + text : text
+        let active = busy || recording || activeUtterance != nil
+        if active != menuLogoActivity {
+            menuLogoActivity = active
+            statusItem?.button?.image = menuLogo(active: active)
+        }
         dot.layer?.backgroundColor = (busy || recording ? accent : muted.withAlphaComponent(0.55)).cgColor
     }
 
@@ -1534,9 +1719,15 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func refreshControls() {
+        let active = busy || recording || activeUtterance != nil
+        if active != menuLogoActivity {
+            menuLogoActivity = active
+            statusItem?.button?.image = menuLogo(active: active)
+        }
         let micLabel = activeUtterance != nil ? "Interrupt speech" : (voiceOn ? (pushToTalk ? "Send voice message" : "Stop live voice") : "Start live voice")
         icon(mic, symbol: voiceOn ? "mic.fill" : "mic", label: micLabel, action: #selector(toggleVoice))
-        contextLabel.stringValue = screenOn ? (frame.map { "Screen · " + $0.target.appName + " · display " + String($0.displayID) } ?? "Screen ready · capture on request") : (screenWanted ? "Screen permission needed" : "Screen off")
+        contextLabel.stringValue = pickerSelecting ? "Select a display in macOS" : (screenOn ? (frame.map { "Screen · " + $0.target.appName + " · " + captureMethod } ?? "Screen enabled · capture on request") : (screenFailure ?? (screenWanted ? "Select display to resume" : "Screen off")))
+        settingsButton.contentTintColor = muted
         queueLabel.stringValue = queuedRequests.isEmpty ? (busy || pending != nil ? "Task in progress" : "No queued requests") : "\(queuedRequests.count) queued · next: " + String(queuedRequests[0].text.prefix(32))
         queueLabel.toolTip = queuedRequests.map(\.text).joined(separator: "\n")
         cancelTaskButton.isEnabled = busy || pending != nil
@@ -1549,7 +1740,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         trustButton.isEnabled = trustedMode || (!busy && pending == nil && trustContext == nil)
         trustMenuItem?.state = trustedMode ? .on : .off
         trustMenuItem?.isEnabled = trustButton.isEnabled
-        stopButton.isEnabled = activeUtterance != nil || trustedMode || trustContext != nil || voiceOn || screenOn || screenChecking || busy || pending != nil || !queuedRequests.isEmpty
+        stopButton.isEnabled = activeUtterance != nil || trustedMode || trustContext != nil || voiceOn || screenOn || screenChecking || pickerSelecting || screenWanted || busy || pending != nil || !queuedRequests.isEmpty
         sendButton.isEnabled = queuedRequests.count < 5
         prompt.placeholderString = busy || pending != nil ? "Queue another request…" : "Ask or give a command…"
         approveButton.isEnabled = pending != nil && !busy
@@ -1562,7 +1753,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         reasoningMode = max(0, min(2, speedPicker.indexOfSelectedItem))
         UserDefaults.standard.set(reasoningMode, forKey: "reasoningMode")
         frame = nil
-        settingStatus.stringValue = ["Fast: shorter replies and lower supported reasoning budget.", "Balanced: everyday vision and reasoning.", "Deep: more reasoning and higher screen detail."][reasoningMode]
+        settingStatus.stringValue = ["Fast: smaller screen images, no OCR, shorter replies.", "Balanced: everyday vision and reasoning.", "Deep: more reasoning and higher screen detail."][reasoningMode]
     }
 
     @objc private func conversationPreferenceChanged() {
@@ -1583,11 +1774,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func checkPermissions() {
-        let display = CGPreflightScreenCaptureAccess() ? "Allowed" : "Needs access"
+        let display = pickerFilter != nil ? "Selected display (session)" : (CGPreflightScreenCaptureAccess() ? "Allowed" : "Select display / persistent access")
         let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? "Allowed" : "Needs access"
         let speech = SFSpeechRecognizer.authorizationStatus() == .authorized ? "Allowed" : "Needs access"
         let input = AXIsProcessTrusted() ? "Allowed" : "Optional / off"
-        generalStatus.stringValue = "Screen: \(display) · Mic: \(mic) · Speech: \(speech)\nAccessibility: \(input) · Compose shortcut: \(shortcutAvailable ? "Ready" : "Unavailable") · Stop: \(stopShortcutAvailable ? "Ready" : "Unavailable")"
+        generalStatus.stringValue = "Screen: \(display) · capture: \(captureMethod)\(captureMilliseconds.map { " · \($0) ms" } ?? "") · Mic: \(mic) · Speech: \(speech)\nAccessibility: \(input) · Compose shortcut: \(shortcutAvailable ? "Ready" : "Unavailable") · Stop: \(stopShortcutAvailable ? "Ready" : "Unavailable")"
     }
 
     @objc private func loginPreferenceChanged() {
@@ -1913,6 +2104,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         catch { settingStatus.stringValue = error.localizedDescription }
     }
 
+    @objc private func toggleSettings() {
+        if settings.isVisible { settings.orderOut(nil) } else { openSettings() }
+    }
+
     @objc private func openSettings() {
         if keyReadFailed, let loaded = try? KeyStore.load(endpoint: configuredEndpoint), !loaded.isEmpty {
             savedKey = loaded; keyReadFailed = false
@@ -1988,6 +2183,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.setValue(onPartial == nil ? "application/json" : "text/event-stream", forHTTPHeaderField: "Accept")
         let mode = modeOverride ?? reasoningMode
+        let streamKey = config.url.absoluteString + "|" + config.model
+        let partial = nonStreamingModels.contains(streamKey) ? nil : onPartial
+        r.setValue(partial == nil ? "application/json" : "text/event-stream", forHTTPHeaderField: "Accept")
         var body: [String: Any] = ["model": config.model,
             "messages": messages, "temperature": 0.2, "max_tokens": maxTokens, "stream": false]
         if config.url.host == "integrate.api.nvidia.com", config.model == ModelConfig.defaultModel {
@@ -1997,14 +2195,17 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         } else if config.url.host == "api.groq.com", config.model == "qwen/qwen3.8-27b" {
             body["reasoning_effort"] = ["none", "low", "high"][mode]
         }
-        if let onPartial {
+        if let onPartial = partial {
             body["stream"] = true
             r.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (bytes, response) = try await session.bytes(for: r)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             // Some OpenAI-compatible endpoints reject streaming. Retry without it once.
             if [400, 422, 501].contains(code) {
-                return try await request(messages, config: config, maxTokens: maxTokens, modeOverride: mode)
+                let answer = try await request(messages, config: config, maxTokens: maxTokens, modeOverride: mode)
+                if nonStreamingModels.count >= 32 { nonStreamingModels.removeAll() }
+                nonStreamingModels.insert(streamKey)
+                return answer
             }
             try validateModelResponse(code)
             let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -2287,7 +2488,18 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 
     @objc private func requestScreenPermission() {
         setScreenWanted(true)
-        enableScreen(interactive: true)
+        preferPickerRecovery = false
+        if CGPreflightScreenCaptureAccess() {
+            if pickerFilter != nil { if busy || pending != nil { cancelWork() }; clearQueue(); disableScreen() }
+            enableScreen(interactive: false); return
+        }
+        // Only this explicitly named control asks for global recording permission.
+        // Neither ordinary requests nor failed frames trigger additional prompts.
+        if !UserDefaults.standard.bool(forKey: "screenPermissionPromptedV1") {
+            UserDefaults.standard.set(true, forKey: "screenPermissionPromptedV1")
+            if CGRequestScreenCaptureAccess() { enableScreen(interactive: false); return }
+        }
+        openScreenSettings()
     }
 
     @objc private func openScreenSettings() {
@@ -2297,42 +2509,117 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
     }
 
-    private func ensureScreenPermission(interactive: Bool) -> Bool {
-        if CGPreflightScreenCaptureAccess() { return true }
-        guard interactive else { return false }
-        let key = "screenPermissionPromptedV1"
-        if !UserDefaults.standard.bool(forKey: key) {
-            UserDefaults.standard.set(true, forKey: key)
-            if CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess() { return true }
-        }
-        openScreenSettings()
-        return false
+    @objc private func selectDisplay() {
+        guard !pickerSelecting else { return }
+        if busy || pending != nil { cancelWork() }
+        clearQueue()
+        disableScreen()
+        setScreenWanted(true)
+        waitingForScreenSettings = false
+        pickerSelecting = true; screenFailure = nil
+        let picker = SCContentSharingPicker.shared
+        var configuration = SCContentSharingPickerConfiguration()
+        configuration.allowedPickerModes = [.singleDisplay]
+        configuration.allowsChangingSelectedContent = false
+        configuration.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "dev.vanta.native"]
+        picker.defaultConfiguration = configuration
+        picker.maximumStreamCount = 1
+        picker.add(self)
+        picker.isActive = true
+        settings.orderOut(nil)
+        changeStatus("Choose display…")
+        refreshControls()
+        picker.present(using: .display)
     }
 
-    private func validateScreenAccess() async throws {
-        guard CGPreflightScreenCaptureAccess() else {
-            throw VantaError(message: screenAccessMessage(nil))
-        }
-        let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = shareable.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
-            throw VantaError(message: "macOS allowed screen access, but Vanta cannot find the primary display. Reconnect the display and try again.")
-        }
-        let filter = SCContentFilter(display: display,
-            excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
-        let config = SCStreamConfiguration()
-        config.width = 160
-        config.height = max(1, Int(Double(display.height) * 160 / Double(display.width)))
-        config.showsCursor = false
-        _ = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        screenCatalog = (shareable, Date())
+    private func finishPicker(keepActive: Bool = false) {
+        SCContentSharingPicker.shared.remove(self)
+        if !keepActive { SCContentSharingPicker.shared.isActive = false }
+        pickerSelecting = false
     }
 
-    private func screenAccessMessage(_ error: Error?) -> String {
-        if !CGPreflightScreenCaptureAccess() {
-            return "macOS is not granting screen access to this Vanta copy. Open Screen Settings, turn Vanta on, then fully quit and reopen it. If it is already on, remove Vanta from the list and add this copy again."
+    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        Task { @MainActor in
+            guard self.pickerSelecting else { return }
+            self.finishPicker(); self.setScreenWanted(false)
+            self.changeStatus("Screen off"); self.refreshControls()
         }
-        let detail = error?.localizedDescription ?? "ScreenCaptureKit could not access the display."
-        return "macOS reports screen permission, but Vanta could not read the display: \(detail) Quit and reopen Vanta. If it keeps failing, remove Vanta from Screen Settings and add this copy again."
+    }
+
+    nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        Task { @MainActor in
+            guard self.pickerSelecting else { return }
+            self.finishPicker()
+            self.screenFailure = "Display selection failed: " + error.localizedDescription
+            self.changeStatus("Screen unavailable"); self.showDetail(self.screenFailure ?? "")
+            self.refreshControls()
+        }
+    }
+
+    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
+        Task { @MainActor in
+            guard self.pickerSelecting else { return }
+            // Keep the selected filter intact. Only this user-approved display is
+            // ever captured through the picker path.
+            guard filter.style == .display, let display = self.selectedDisplayID(filter) else {
+                self.finishPicker()
+                self.screenFailure = "Could not identify the selected display. Select it again."
+                self.changeStatus("Screen unavailable"); self.refreshControls(); return
+            }
+            self.finishPicker(keepActive: true)
+            self.pickerFilter = filter; self.pickerDisplayID = display; self.preferPickerRecovery = true
+            self.screenOn = true; self.captureMethod = "Picker · not tested"; self.screenFailure = nil
+            self.changeStatus("Screen on · selected"); self.refreshControls()
+            self.testScreenCapture()
+        }
+    }
+
+    private func selectedDisplayID(_ filter: SCContentFilter) -> CGDirectDisplayID? {
+        if #available(macOS 15.2, *), filter.includedDisplays.count == 1 {
+            return filter.includedDisplays.first?.displayID
+        }
+        var count: UInt32 = 0
+        var displays = [CGDirectDisplayID](repeating: 0, count: 32)
+        guard CGGetActiveDisplayList(32, &displays, &count) == .success else { return nil }
+        let candidates = Array(displays.prefix(Int(count)))
+        if candidates.count == 1 { return candidates.first }
+        let matching = candidates.filter { CGDisplayBounds($0) == filter.contentRect }
+        return matching.count == 1 ? matching.first : nil
+    }
+
+    private func screenAccessMessage(_ error: Error) -> String {
+        if ScreenCaptureIssue.isPermission(error) { return ScreenCaptureIssue.permission.localizedDescription }
+        let e = error as NSError
+        if let issue = error as? ScreenCaptureIssue { return issue.localizedDescription }
+        return "Capture failed (\(e.domain) \(e.code)): \(e.localizedDescription). Try Test screen capture or Select display in General."
+    }
+
+    @objc private func testScreenCapture() {
+        guard !busy, pending == nil, !screenChecking else { return }
+        if !screenOn {
+            setScreenWanted(true); enableScreen(interactive: true)
+            guard screenOn else { return }
+        }
+        let token = screenGeneration
+        screenChecking = true; changeStatus("Testing screen…"); refreshControls()
+        testCaptureTask = Task {
+            defer { if token == screenGeneration { screenChecking = false; testCaptureTask = nil; refreshControls() } }
+            do {
+                let target = pickerDisplayID ?? currentTarget().displayID
+                let start = Date()
+                let result = try await captureImage(displayID: target, width: 480)
+                guard token == screenGeneration, screenOn else { return }
+                captureMilliseconds = Int(Date().timeIntervalSince(start) * 1000)
+                generalStatus.stringValue = "Screen works · \(result.width) × \(result.height) · \(captureMethod) · \(captureMilliseconds ?? 0) ms. No image uploaded."
+                changeStatus("Screen ready"); showToast(generalStatus.stringValue)
+            } catch {
+                guard token == screenGeneration, !Task.isCancelled else { return }
+                let message = screenAccessMessage(error)
+                screenFailure = message; generalStatus.stringValue = message
+                changeStatus("Screen unavailable"); showToast(message)
+                if ScreenCaptureIssue.isPermission(error) { preferPickerRecovery = true; disableScreen(); screenFailure = message }
+            }
+        }
     }
 
     @objc private func requestInputPermission() {
@@ -2341,7 +2628,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func toggleScreen() {
-        if screenOn || screenChecking {
+        if screenOn || screenChecking || pickerSelecting {
             setScreenWanted(false); waitingForScreenSettings = false
             disableScreen()
             if pending != nil || busy { cancelWork() }
@@ -2355,47 +2642,39 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func enableScreen(interactive: Bool) {
-        guard !screenOn, !screenChecking, screenWanted else { return }
-        guard ensureScreenPermission(interactive: interactive) else {
-            changeStatus("Screen permission needed")
-            generalStatus.stringValue = "Enable Vanta in Screen Recording settings, then reopen if macOS requires it."
-            showDetail(generalStatus.stringValue)
-            refreshControls()
-            return
-        }
-        screenGeneration += 1
-        let token = screenGeneration
-        screenChecking = true; changeStatus("Checking screen access…"); refreshControls()
-        Task {
-            do {
-                try await validateScreenAccess()
-                guard token == screenGeneration, screenWanted else { screenCatalog = nil; return }
-                screenChecking = false; screenOn = true; waitingForScreenSettings = false
-                generalStatus.stringValue = "Screen access is active."
-                if !busy { changeStatus(voiceOn ? "Voice on • screen on" : "Screen on") }
-            } catch {
-                guard token == screenGeneration else { return }
-                screenChecking = false
-                generalStatus.stringValue = screenAccessMessage(error)
-                if !busy { changeStatus("Screen unavailable") }
-                showDetail(generalStatus.stringValue)
-                if interactive { openScreenSettings() }
-            }
+        guard !screenOn, !screenChecking, !pickerSelecting, screenWanted else { return }
+        if interactive && preferPickerRecovery { selectDisplay(); return }
+        if CGPreflightScreenCaptureAccess() {
+            screenGeneration += 1; screenOn = true; screenFailure = nil
+            waitingForScreenSettings = false; captureMethod = "Not tested"
+            generalStatus.stringValue = "macOS allows screen recording. Capture starts only on request; use Test screen capture to verify locally."
+            changeStatus("Screen on"); refreshControls()
+        } else if interactive {
+            // Apple's scoped display picker is the preferred recovery path. No
+            // blanket permission prompt or automatic relaunch loop.
+            selectDisplay()
+        } else {
+            screenFailure = "Select display to resume"
             refreshControls()
         }
     }
 
     private func disableScreen() {
         screenOn = false; screenChecking = false; screenGeneration += 1
+        if pickerSelecting { finishPicker() }
+        if pickerFilter != nil { SCContentSharingPicker.shared.isActive = false }
         captureTask?.cancel(); captureTask = nil
-        frame = nil; screenCatalog = nil
+        testCaptureTask?.cancel(); testCaptureTask = nil
+        pickerFilter = nil; pickerDisplayID = nil
+        frame = nil; screenCatalog = nil; screenFailure = nil
+        captureMethod = "Not tested"; captureMilliseconds = nil
     }
 
     private func currentTarget() -> ScreenTarget {
         var front = NSWorkspace.shared.frontmostApplication
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        if front?.processIdentifier == ownPID,
-           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        if front?.processIdentifier == ownPID {
             for info in windows where (info[kCGWindowLayer as String] as? Int) == 0 {
                 if let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
                    let running = NSRunningApplication(processIdentifier: pid), running.activationPolicy == .regular {
@@ -2406,7 +2685,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let pid = front?.processIdentifier
         var windowID: CGWindowID?
         var windowBounds: CGRect?
-        if let pid, let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        if let pid {
             for info in windows where (info[kCGWindowOwnerPID as String] as? Int32) == pid && (info[kCGWindowLayer as String] as? Int) == 0 {
                 if let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
                    bounds.width > 50, bounds.height > 50 {
@@ -2432,75 +2711,157 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         return ScreenTarget(pid: pid, displayID: chosen, windowID: windowID, windowBounds: windowBounds, appName: front?.localizedName ?? "Desktop")
     }
 
+    private func captureImage(displayID: CGDirectDisplayID, width: Int) async throws -> CGImage {
+        let token = screenGeneration
+        let bounds = CGDisplayBounds(displayID)
+        guard bounds.width > 0, bounds.height > 0 else { throw ScreenCaptureIssue.noDisplay }
+        let config = SCStreamConfiguration()
+        config.width = max(16, min(width, Int(CGDisplayPixelsWide(displayID))))
+        config.height = max(16, Int(Double(bounds.height) * Double(config.width) / Double(bounds.width)))
+        config.showsCursor = false
+        config.capturesAudio = false
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.queueDepth = 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+        let result: CGImage
+        let method: String
+        if let filter = pickerFilter {
+            guard displayID == pickerDisplayID else { throw ScreenCaptureIssue.pickerDisplayChanged }
+            result = try await OneFrameCapture().capture(filter: filter, config: config)
+            method = "Selected display"
+        } else {
+            guard CGPreflightScreenCaptureAccess() else { throw ScreenCaptureIssue.permission }
+            // Cache shareable content briefly, but rebuild on capture failures or display changes.
+            func filterForDisplay(fresh: Bool) async throws -> SCContentFilter {
+                let shareable: SCShareableContent
+                if !fresh, let cached = screenCatalog, Date().timeIntervalSince(cached.timestamp) < 15,
+                   cached.content.displays.contains(where: { $0.displayID == displayID }) {
+                    shareable = cached.content
+                } else {
+                    shareable = try await CaptureDeadline<SCShareableContent>().run(label: "Display discovery") {
+                        try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                    }
+                    guard token == screenGeneration, screenOn else { throw CancellationError() }
+                    screenCatalog = (shareable, Date())
+                }
+                guard let display = shareable.displays.first(where: { $0.displayID == displayID }) else { throw ScreenCaptureIssue.noDisplay }
+                return SCContentFilter(display: display, excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
+            }
+            do {
+                let filter = try await filterForDisplay(fresh: false)
+                result = try await CaptureDeadline<CGImage>().run(label: "Screenshot") {
+                    try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                }
+                method = "Screenshot"
+            } catch {
+                try Task.checkCancellation()
+                guard token == screenGeneration, screenOn else { throw CancellationError() }
+                if ScreenCaptureIssue.isPermission(error) { throw error }
+                screenCatalog = nil
+                let filter = try await filterForDisplay(fresh: true)
+                result = try await OneFrameCapture().capture(filter: filter, config: config)
+                method = "Screen stream"
+            }
+        }
+        try Task.checkCancellation()
+        guard token == screenGeneration, screenOn else { throw CancellationError() }
+        guard result.width > 8, result.height > 8 else { throw ScreenCaptureIssue.invalidFrame }
+        captureMethod = method
+        return result
+    }
+
+    private func ownScreenRects() -> [CGRect] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let quartz = windows.compactMap { info -> CGRect? in
+            guard (info[kCGWindowOwnerPID as String] as? Int32) == own,
+                  let raw = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: raw)
+        }
+        // Also mask AppKit frames if the OS restricts window-list metadata.
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let appKit = NSApp.windows.filter(\.isVisible).map { window in
+            CGRect(x: window.frame.minX, y: primaryTop - window.frame.maxY, width: window.frame.width, height: window.frame.height)
+        }
+        return quartz + appKit
+    }
+
     private func currentFrame(maxAge: TimeInterval) async throws -> ScreenFrame {
-        guard screenOn else { throw VantaError(message: "Enable screen context first.") }
-        guard CGPreflightScreenCaptureAccess() else { throw VantaError(message: screenAccessMessage(nil)) }
+        guard screenOn else { throw ScreenCaptureIssue.permission }
         let target = currentTarget()
         if maxAge > 0, let frame, Date().timeIntervalSince(frame.capturedAt) <= maxAge,
-           frame.target == target, frame.bounds == CGDisplayBounds(frame.displayID) { return frame }
+           frame.target == target, frame.bounds == CGDisplayBounds(frame.displayID),
+           pickerFilter != nil || CGPreflightScreenCaptureAccess() { return frame }
         let token = screenGeneration
         if let captureTask {
-            let result: ScreenFrame
-            do { result = try await captureTask.value }
-            catch is CancellationError { throw CancellationError() }
-            catch { throw VantaError(message: screenAccessMessage(error)) }
-            guard screenOn, token == screenGeneration else { throw CancellationError() }
+            let result = try await captureTask.value
+            guard screenOn, token == screenGeneration, result.target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
             return result
         }
         let task = Task<ScreenFrame, Error> {
-            let targetPID = target.pid
-            let shareable: SCShareableContent
-            if let cached = screenCatalog, Date().timeIntervalSince(cached.timestamp) < 4,
-               cached.content.displays.contains(where: { $0.displayID == target.displayID }) {
-                shareable = cached.content
-            } else {
-                shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard token == screenGeneration, screenOn else { throw CancellationError() }
-                screenCatalog = (shareable, Date())
-            }
-            guard let display = shareable.displays.first(where: { $0.displayID == target.displayID }) else {
-                throw VantaError(message: "Target display unavailable.")
-            }
-            let filter = SCContentFilter(display: display,
-                excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
-            let cfg = SCStreamConfiguration()
-            cfg.width = min(display.width, [1152, 1440, 1920][reasoningMode])
-            cfg.height = max(1, Int(Double(display.height) * Double(cfg.width) / Double(display.width)))
-            cfg.showsCursor = false
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            let start = Date()
+            let maskBeforeCapture = pickerFilter != nil ? ownScreenRects() : []
+            let image = try await captureImage(displayID: target.displayID, width: [1024, 1280, 1920][reasoningMode])
             try Task.checkCancellation()
-            let useOCR = screenOCR
-            let quality = [0.52, 0.62, 0.72][reasoningMode]
+            guard target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
+            let useOCR = screenOCR && reasoningMode != 0
+            let quality = [0.48, 0.60, 0.72][reasoningMode]
+            // Picker authorization is scoped to the original filter. Mask our own
+            // windows before OCR/encoding rather than changing the granted filter.
+            let ownWindows = pickerFilter != nil ? maskBeforeCapture + ownScreenRects() : []
+            let bounds = CGDisplayBounds(target.displayID)
             let processed = await Task.detached(priority: .userInitiated) {
-                let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: quality])
+                var safeImage = image
+                if !ownWindows.isEmpty {
+                    guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return (nil as Data?, "") }
+                    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                    context.setFillColor(CGColor(gray: 0.08, alpha: 1))
+                    for window in ownWindows {
+                        let rect = window.intersection(bounds)
+                        if !rect.isNull {
+                            let sx = CGFloat(image.width) / bounds.width, sy = CGFloat(image.height) / bounds.height
+                            context.fill(CGRect(x: (rect.minX - bounds.minX)*sx, y: (bounds.maxY - rect.maxY)*sy, width: rect.width*sx, height: rect.height*sy).insetBy(dx: -2, dy: -2))
+                        }
+                    }
+                    guard let masked = context.makeImage() else { return (nil as Data?, "") }
+                    safeImage = masked
+                }
+                let jpeg = NSBitmapImageRep(cgImage: safeImage).representation(using: .jpeg, properties: [.compressionFactor: quality])
                 var text = ""
                 if useOCR {
                     let request = VNRecognizeTextRequest()
                     request.recognitionLevel = .fast
-                    try? VNImageRequestHandler(cgImage: image).perform([request])
+                    request.usesLanguageCorrection = false
+                    try? VNImageRequestHandler(cgImage: safeImage).perform([request])
                     text = String((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n").prefix(2400))
                 }
                 return (jpeg, text)
             }.value
             try Task.checkCancellation()
-            guard let jpeg = processed.0 else {
-                throw VantaError(message: "Screen encoding failed.")
-            }
-            guard target == currentTarget() else { throw VantaError(message: "The active window changed during capture. Try again.") }
-            return ScreenFrame(jpeg: jpeg, capturedAt: Date(), displayID: display.displayID,
-                               bounds: CGDisplayBounds(display.displayID), targetPID: targetPID, recognizedText: processed.1,
+            guard let jpeg = processed.0 else { throw VantaError(message: "Screen encoding failed.") }
+            guard target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
+            captureMilliseconds = Int(Date().timeIntervalSince(start)*1000)
+            recordActivity("Capture: \(captureMethod) · \(captureMilliseconds ?? 0) ms · \(jpeg.count / 1024) KB")
+            return ScreenFrame(jpeg: jpeg, capturedAt: Date(), displayID: target.displayID,
+                               bounds: bounds, targetPID: target.pid, recognizedText: processed.1,
                                target: target, fingerprint: Data(SHA256.hash(data: jpeg)))
         }
         captureTask = task
         defer { if token == screenGeneration { captureTask = nil } }
-        let captured: ScreenFrame
-        do { captured = try await task.value }
-        catch is CancellationError { throw CancellationError() }
-        catch { throw VantaError(message: screenAccessMessage(error)) }
-        guard screenOn, token == screenGeneration else { throw CancellationError() }
-        frame = captured
-        refreshControls()
-        return captured
+        do {
+            let captured = try await task.value
+            guard screenOn, token == screenGeneration else { throw CancellationError() }
+            frame = captured; screenFailure = nil
+            refreshControls()
+            return captured
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            let message = screenAccessMessage(error)
+            if ScreenCaptureIssue.isPermission(error) || (pickerFilter != nil && (error as NSError).domain == SCStreamErrorDomain && [-3817, -3821].contains((error as NSError).code)) { preferPickerRecovery = true; disableScreen(); screenFailure = message }
+            generalStatus.stringValue = message
+            refreshControls()
+            throw VantaError(message: message)
+        }
     }
 
     @objc private func sendTyped() {
@@ -2542,6 +2903,19 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         changeStatus("Thinking…")
         showDetail("You: " + text)
         setExpanded(false)
+        // Explicit exact-name quits request the application's normal termination
+        // procedure (including any save dialogs). Never force quit.
+        if let name = AppLauncher.requestedCloseName(text), let app = AppLauncher.activeApp(name) {
+            if trustedMode && !TrustedPolicy.safeApp(app.bundleIdentifier ?? "", name: name) {
+                finishError("Trusted Mode does not close this sensitive app. Turn it off to quit directly."); return
+            }
+            let display = app.localizedName ?? name
+            guard app.terminate() else { finishError("Could not request that " + display + " quit."); return }
+            let answer = "Requested " + display + " to quit. Save or confirm in the app if prompted."
+            history += [["role":"user","content":text],["role":"assistant","content":answer]]
+            if history.count > 20 { history.removeFirst(history.count - 20) }
+            persistConversation(); deliver(answer); return
+        }
         // Exact user-commanded launches do not need a model or screen capture.
         if let name = AppLauncher.requestedName(text), let appURL = AppLauncher.resolve(name) {
             if trustedMode && !TrustedPolicy.safeApp(Bundle(url: appURL)?.bundleIdentifier ?? "", name: name) {
@@ -2580,6 +2954,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             do {
                 steps += 1
                 guard steps <= 12 else { throw VantaError(message: "Action step limit reached.") }
+                acceptingVoiceDuringPlan = true
+                resumeListening()
+                if let probe = testCaptureTask { await probe.value }
+                try Task.checkCancellation()
+                guard token == generation else { throw CancellationError() }
+                if requestScreenAllowed && !screenOn { throw ScreenCaptureIssue.permission }
                 let captured = screenOn && requestScreenAllowed ? try await currentFrame(maxAge: 0.9) : nil
                 let system = """
                 You are Vanta, a concise desktop assistant. Respond to conversation or questions with a short useful answer.
@@ -2720,6 +3100,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     if !screenOn { deliver(previousAction + "."); return }
                 } else {
                     guard let captured, screenOn else { throw VantaError(message: "Screen context is off.") }
+                    guard pickerFilter != nil || CGPreflightScreenCaptureAccess() else { throw ScreenCaptureIssue.permission }
                     if !automatic { try await Task.sleep(nanoseconds: 2_000_000_000) }
                     guard token == generation, screenOn, !automatic || trustedMode else { return }
                     guard AXIsProcessTrusted() else { throw VantaError(message: "Enable Accessibility permission in Settings.") }
@@ -2931,6 +3312,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         generation += 1
         queueDrain?.cancel(); queueDrain = nil
         work?.cancel(); work = nil
+        if captureTask != nil { screenGeneration += 1; captureTask?.cancel(); captureTask = nil; frame = nil }
         if streamingPreview { hideToast(immediate: true); streamingPreview = false }
         pending = nil; busy = false
         refreshControls()
@@ -3207,6 +3589,13 @@ struct Entry {
                     if (try? Decision.parse(invalid)) != nil { throw VantaError(message: "Invalid action was accepted.") }
                 }
                 guard AppLauncher.requestedName("Please open Safari") == "Safari",
+                      AppLauncher.requestedCloseName("Please close Safari") == "Safari",
+                      AppLauncher.requestedCloseName("quit Notes app") == "Notes",
+                      AppLauncher.requestedCloseName("close /tmp/app") == nil,
+                      AppLauncher.requestedCloseName("What is Safari?") == nil,
+                      ScreenCaptureIssue.isPermission(ScreenCaptureIssue.permission),
+                      !ScreenCaptureIssue.isPermission(ScreenCaptureIssue.targetChanged),
+                      !ScreenCaptureIssue.isPermission(ScreenCaptureIssue.noDisplay),
                       AppLauncher.requestedName("open Notes app") == "Notes",
                       AppLauncher.requestedName("open /tmp/not-an-app") == nil,
                       AppLauncher.requestedName("What is Safari?") == nil else {
