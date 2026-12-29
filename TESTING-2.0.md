@@ -1,6 +1,6 @@
-# Vanta 2.0 engineering milestone
+# Vanta 2.0 test guide
 
-Public downloads stay on 1.9. The release job requires matching release notes. Add RELEASE-2.0.md only after live acceptance and refresh the installation links in the same commit.
+[Release notes](RELEASE-2.0.md) · [Downloads](https://github.com/sulibomba8-svg/vanta/releases/tag/v2.0)
 
 ## Run on macOS 14 or later
 
@@ -20,4 +20,4 @@ AgentSession retains a paused goal, step count, eight observations and a 60-even
 
 Capture remains request-driven. Identical frames can reuse OCR within a task. Continuous region tracking, full duplex speech, cloud speech providers, parallel GUI control and cross-provider routing are outside this milestone. Echo suppression can discard speech over playback. Project preferences do not isolate conversation history.
 
-The compiled fixture uses a delayed test provider. It cannot validate real microphones, screen authorization, provider quality, actual desktop actions or sustained latency. Complete the live checks above before release.
+The compiled fixture uses a delayed test provider. It cannot validate real microphones, screen authorization, provider quality, actual desktop actions or sustained latency. Live checks remain outstanding. Record device and OS versions with results.

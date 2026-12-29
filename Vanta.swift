@@ -269,13 +269,23 @@ enum AppLauncher {
     @MainActor static func activeApp(_ name: String) -> NSRunningApplication? {
         let aliases = ["brave": "Brave Browser", "chrome": "Google Chrome", "settings": "System Settings"]
         let target = aliases[name.lowercased()] ?? (name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name)
-        let matches = NSWorkspace.shared.runningApplications.filter { app in
+        var match: NSRunningApplication?
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        for app in NSWorkspace.shared.runningApplications {
             guard app.activationPolicy == .regular, !app.isTerminated,
-                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                  app.bundleIdentifier != "com.apple.finder" else { return false }
-            return [app.localizedName ?? "", app.bundleIdentifier ?? "", app.bundleURL?.deletingPathExtension().lastPathComponent ?? ""].contains { $0.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+                  app.processIdentifier != ownPID, app.bundleIdentifier != "com.apple.finder" else { continue }
+            let fileName = app.bundleURL?.deletingPathExtension().lastPathComponent
+            let names: [String?] = [app.localizedName, app.bundleIdentifier, fileName]
+            for case let candidate? in names {
+                if candidate.compare(target, options: options) == .orderedSame {
+                    if match != nil { return nil }
+                    match = app
+                    break
+                }
+            }
         }
-        return matches.count == 1 ? matches.first : nil
+        return match
     }
 
     @MainActor static func resolve(_ name: String) -> URL? {
@@ -616,12 +626,13 @@ final class IslandPanel: NSPanel {
 
 @MainActor
 final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, AVSpeechSynthesizerDelegate, SCContentSharingPickerObserver {
-    private let panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 312, height: 40),
+    private let panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 170, height: 32),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let settingsButton = NSButton()
     private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
+    private let islandLabels = NSStackView()
     private let status = NSTextField(labelWithString: "Ready")
     private let brand = NSTextField(labelWithString: "Vanta")
     private let dot = NSView()
@@ -814,7 +825,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         buildSettings()
         buildToast()
         content.layoutSubtreeIfNeeded()
-        guard panel.frame.width == 312, panel.frame.height == 40, expandedArea.isHidden else {
+        guard panel.frame.width == 170, panel.frame.height == 32, expandedArea.isHidden,
+              islandLabels.isHidden, menuLogo().isTemplate, menuLogo(active:true).isTemplate,
+              [mic,screen,trustButton,stopButton,settingsButton,expandButton].allSatisfy({
+                  let rect = $0.convert($0.bounds,to:content)
+                  return !$0.isHiddenOrHasHiddenAncestor && rect.width >= 22 && content.bounds.contains(rect)
+              }) else {
             throw VantaError(message: "Compact island layout failed.")
         }
         setExpanded(true)
@@ -828,7 +844,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         toastText.stringValue = "Opened Notes."
         toastPanel.contentView?.layoutSubtreeIfNeeded()
         let toast = toastFrame(height: 48)
-        guard expandedArea.isHidden, panel.frame.height == 40,
+        guard expandedArea.isHidden, panel.frame.height == 32,
               toast.maxY < panel.frame.minY, toastText.frame.width > 250 else {
             throw VantaError(message: "Floating reply layout failed.")
         }
@@ -881,7 +897,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         submit("stop",spoken:false)
         guard agent.paused == nil, queuedRequests.isEmpty, !busy else { throw VantaError(message:"Stop failed") }
         guard AppLauncher.resolve("Notes") != nil else { throw VantaError(message: "Native app discovery failed.") }
-        guard !menuLogo().isTemplate, menuLogo().size.width == 20, settingsButton.action == #selector(toggleSettings),
+        guard menuLogo().isTemplate, menuLogo().size.width == 18, settingsButton.action == #selector(toggleSettings),
               cancelTaskButton.title == "Cancel task", clearQueueButton.title == "Clear queue" else {
             throw VantaError(message: "Menu logo or queue controls missing.")
         }
@@ -978,40 +994,29 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         panel.makeFirstResponder(prompt)
     }
 
-    private func menuLogo(active: Bool = false) -> NSImage {
-        if let url = Bundle.main.url(forResource: "VantaIcon", withExtension: "icns"),
-           let icon = NSImage(contentsOf: url) {
-            icon.size = NSSize(width: 20, height: 20)
-            icon.isTemplate = false; icon.accessibilityDescription = "Vanta"
-            guard active else { return icon }
-            let animated = NSImage(size: icon.size, flipped: false) { rect in
-                icon.draw(in: rect)
-                NSColor(calibratedWhite: 0.12, alpha: 0.9).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 14, y: 13, width: 6, height: 6)).fill()
-                NSColor(calibratedRed: 0.55, green: 0.91, blue: 0.85, alpha: 1).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 15, y: 14, width: 4, height: 4)).fill()
-                return true
+    // Template tint follows the menu bar. The inner waveform rises during work.
+    private lazy var idleMark = Self.drawMark(false)
+    private lazy var liveMark = Self.drawMark(true)
+    private func menuLogo(active: Bool = false) -> NSImage { active ? liveMark : idleMark }
+    private static func drawMark(_ active: Bool) -> NSImage {
+        let mark = NSImage(size: NSSize(width:18,height:18), flipped:false) { _ in
+            NSColor.black.setStroke()
+            let path = NSBezierPath()
+            path.lineCapStyle = .round
+            path.lineWidth = 2.1
+            let heights: [CGFloat] = active ? [7,11,6,12,8] : [8,6,4,6,8]
+            for i in 0..<5 {
+                let x = CGFloat(i) * 3.5 + 2
+                let y: CGFloat = active ? (18 - heights[i])/2 : CGFloat(abs(i-2))*2 + 3
+                path.move(to:NSPoint(x:x,y:y))
+                path.line(to:NSPoint(x:x,y:y+heights[i]))
             }
-            animated.isTemplate = false; animated.accessibilityDescription = "Vanta active"
-            return animated
-        }
-        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
-            let badge = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 18, height: 18), xRadius: 5, yRadius: 5)
-            NSGradient(starting: NSColor(calibratedRed: 0.46, green: 0.38, blue: 0.78, alpha: 1), ending: NSColor(calibratedRed: 0.12, green: 0.10, blue: 0.24, alpha: 1))?.draw(in: badge, angle: -90)
-            NSColor.white.withAlphaComponent(0.92).setStroke()
-            let mark = NSBezierPath()
-            mark.lineWidth = 4
-            mark.lineCapStyle = .round
-            mark.lineJoinStyle = .round
-            mark.move(to: NSPoint(x: 4.7, y: 14.5))
-            mark.line(to: NSPoint(x: 10, y: 5))
-            mark.line(to: NSPoint(x: 15.3, y: 14.5))
-            mark.stroke()
+            path.stroke()
             return true
         }
-        image.isTemplate = false
-        image.accessibilityDescription = "Vanta"
-        return image
+        mark.isTemplate = true
+        mark.accessibilityDescription = active ? "Vanta active" : "Vanta"
+        return mark
     }
 
     private func setupMenu() {
@@ -1043,6 +1048,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func icon(_ button: NSButton, symbol: String, label: String, action: Selector) {
+        if button.toolTip == label, button.image != nil { return }
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         button.imagePosition = .imageOnly
         button.isBordered = false
@@ -1073,7 +1079,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         panel.delegate = self
         content.appearance = NSAppearance(named: theme.palette.dark ? .darkAqua : .aqua)
         content.wantsLayer = true
-        content.layer?.cornerRadius = 20
+        content.layer?.cornerRadius = 16
         content.layer?.backgroundColor = ThemePalette.color(theme.palette.background).cgColor
         content.layer?.masksToBounds = true
         content.layer?.borderWidth = 0.8
@@ -1085,9 +1091,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         content.addSubview(header)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: content.topAnchor),
-            header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 40)
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
+            header.heightAnchor.constraint(equalToConstant: 32)
         ])
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 4
@@ -1097,7 +1103,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         status.font = .systemFont(ofSize: 10, weight: .medium)
         status.textColor = muted
         status.lineBreakMode = .byTruncatingTail
-        let labels = NSStackView(views: [brand, status])
+        let labels = islandLabels
+        labels.addArrangedSubview(brand)
+        labels.addArrangedSubview(status)
+        labels.isHidden = true
         labels.orientation = .vertical
         labels.alignment = .leading
         labels.spacing = 1
@@ -1110,7 +1119,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         icon(expandButton, symbol: "chevron.down", label: "Expand conversation", action: #selector(toggleExpanded))
         icon(settingsButton, symbol: "gearshape", label: "Settings", action: #selector(toggleSettings))
         let headerStack = NSStackView(views: [dot, labels, mic, screen, trustButton, stopButton, settingsButton, expandButton])
-        headerStack.spacing = 5
+        headerStack.spacing = 2
+        headerStack.detachesHiddenViews = true
         headerStack.alignment = .centerY
         headerStack.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(headerStack)
@@ -1122,7 +1132,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         ])
         for b in [mic, screen, trustButton, stopButton, settingsButton, expandButton] {
             b.widthAnchor.constraint(equalToConstant: 23).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 29).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
 
         expandedArea.translatesAutoresizingMaskIntoConstraints = false
@@ -1130,7 +1140,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         NSLayoutConstraint.activate([
             expandedArea.topAnchor.constraint(equalTo: header.bottomAnchor),
             expandedArea.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            expandedArea.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            expandedArea.widthAnchor.constraint(equalToConstant: 388),
             expandedArea.heightAnchor.constraint(equalToConstant: 330)
         ])
         detail.font = .systemFont(ofSize: 12)
@@ -1365,12 +1375,16 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             if let button = view as? NSButton, button.superview !== settingsNav, button.bezelStyle == .rounded { button.contentTintColor = ink }
             for child in view.subviews { style(child) }
         }
-        if let root = settings.contentView { style(root) }
-        for item in settingsTabs.tabViewItems { if let view = item.view { style(view) } }
+        if let page = settingsTabs.selectedTabViewItem?.view { style(page) }
     }
 
     @objc private func settingsSectionChanged(_ sender:NSButton) {
         let index = sender.tag
+        if index == 3 && voices.isEmpty {
+            voices = AVSpeechSynthesisVoice.speechVoices().sorted { ($0.language + $0.name) < ($1.language + $1.name) }
+            speechVoicePicker.addItems(withTitles: voices.map { "\($0.name) · \($0.language)" })
+            if let index = voices.firstIndex(where: { $0.identifier == voiceID }) { speechVoicePicker.selectItem(at: index + 1) }
+        }
         if index == 8 { sampleResources() }
         if settingsTabs.tabViewItems.indices.contains(index) { settingsTabs.selectTabViewItem(at: index); styleSettings() }
     }
@@ -1486,7 +1500,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             control.state = UserDefaults.standard.bool(forKey:key) ? .on : .off
             control.target = self; control.action = #selector(preferencesChanged)
         }
-        voicePause.addItems(withTitles:["Natural · 0.75 s","Quick · 0.5 s","Deliberate · 1.3 s"])
+        voicePause.addItems(withTitles:["Natural · 0.75 s","Quick · 0.35 s","Deliberate · 1.3 s"])
         voicePause.selectItem(at:max(0,min(2,UserDefaults.standard.integer(forKey:"voicePause"))))
         voicePause.target = self; voicePause.action = #selector(preferencesChanged)
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
@@ -1578,9 +1592,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         autoInterruptToggle.state = autoInterrupt ? .on : .off
         voiceModePicker.addItems(withTitles: ["Hands-free", "Push to talk (click to start/send)"])
         voiceModePicker.selectItem(at: pushToTalk ? 1 : 0)
-        voices = AVSpeechSynthesisVoice.speechVoices().sorted { ($0.language + $0.name) < ($1.language + $1.name) }
-        speechVoicePicker.addItems(withTitles: ["System default"] + voices.map { "\($0.name) · \($0.language)" })
-        if let index = voices.firstIndex(where: { $0.identifier == voiceID }) { speechVoicePicker.selectItem(at: index + 1) }
+        speechVoicePicker.addItem(withTitle:"System default")
         speechRatePicker.addItems(withTitles: ["Slow", "Normal", "Fast"])
         speechRatePicker.selectItem(at: speechRateIndex)
         for control in [speechOutputToggle, autoInterruptToggle, voiceModePicker, speechVoicePicker, speechRatePicker] as [NSControl] {
@@ -1647,9 +1659,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 
     private func placeIsland() {
         let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-        let size = NSSize(width: expanded ? 420 : 312, height: expanded ? 378 : 40)
+        let size = NSSize(width: expanded ? 420 : 170, height: expanded ? 378 : 32)
         let x = islandPosition == 1 ? bounds.minX + 10 : islandPosition == 2 ? bounds.maxX - size.width - 10 : bounds.midX - size.width / 2
-        panel.setFrame(NSRect(x: x, y: bounds.maxY - size.height - 8,
+        panel.setFrame(NSRect(x: x, y: bounds.maxY - size.height - 2,
                               width: size.width, height: size.height), display: true)
     }
 
@@ -1661,9 +1673,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         expanded = value
         if value { hideToast(immediate: true) }
         expandedArea.isHidden = !value
+        islandLabels.isHidden = !value
         let old = panel.frame
-        let height: CGFloat = value ? 378 : 40
-        let width: CGFloat = value ? 420 : 312
+        let height: CGFloat = value ? 378 : 32
+        let width: CGFloat = value ? 420 : 170
         let usable = (panel.screen ?? NSScreen.main)?.visibleFrame ?? old
         let x = min(max(usable.minX, old.midX - width / 2), max(usable.minX, usable.maxX - width))
         panel.setFrame(NSRect(x: x, y: old.maxY - height, width: width, height: height), display: true, animate: false)
@@ -1923,6 +1936,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func changeStatus(_ text: String) {
         status.stringValue = trustedMode ? "Auto · " + text : text
         status.toolTip = trustedMode ? "Trusted Mode active · " + text : text
+        dot.toolTip = status.toolTip
+        statusItem?.button?.toolTip = status.toolTip
         let active = busy || recording || activeUtterance != nil
         if active != menuLogoActivity {
             menuLogoActivity = active
@@ -2470,6 +2485,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 if let reason = choice["finish_reason"] as? String {
                     guard reason == "stop" else { throw VantaError(message: "Model response was interrupted or truncated: " + reason) }
                     complete = true
+                    break // Terminal stop already confirms the complete response.
                 }
             }
             guard complete, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -2536,14 +2552,16 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         guard let text = decoded, !text.isEmpty else { return }
         lastStreamingUpdate = Date()
-        showReply(text)
-        changeStatus("Responding…")
+        if expanded { showReply(text) }
+        if !streamingPreview { changeStatus("Responding…") }
         if !streamingPreview {
             hideToast(immediate: true)
             streamingPreview = true
         }
         let compact = String(text.prefix(430))
-        toastText.stringValue = compact + (text.count > compact.count ? "…" : "")
+        let preview = compact + (text.utf8.count > compact.utf8.count ? "…" : "")
+        guard toastText.stringValue != preview || !toastPanel.isVisible else { return }
+        toastText.stringValue = preview
         let measured = (toastText.stringValue as NSString).boundingRect(with: NSSize(width: 342, height: 1000),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: toastText.font ?? NSFont.systemFont(ofSize: 13)])
         toastPanel.setFrame(toastFrame(height: min(158, max(44, ceil(measured.height) + 22))), display: true)
@@ -3463,7 +3481,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 if action.type != "open_app", let captured, screenOn {
                     stage("Step \(steps) · Verifying")
                     var changed = false, confirmed = false
-                    for delay in [160, 320, 560] {
+                    for delay in [55, 195, 470] {
                         try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
                         guard token == generation, screenOn else { return }
                         let observed = try await currentFrame(maxAge:0)
@@ -3496,11 +3514,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func awaitFocus(token:Int, ready: () -> Bool) async throws {
-        for _ in 0..<25 {
+        for attempt in 0..<29 {
             try Task.checkCancellation()
             guard token == generation else { throw CancellationError() }
             if ready() { return }
-            try await Task.sleep(nanoseconds:80_000_000)
+            try await Task.sleep(nanoseconds:attempt < 5 ? 16_000_000 : 80_000_000)
         }
         throw VantaError(message:"Focus did not match the expected app. No further action taken.")
     }
@@ -3918,7 +3936,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func scheduleSilence(_ token: Int) {
         silenceTask?.cancel()
         silenceTask = Task {
-            let delay: UInt64 = [750_000_000,500_000_000,1_300_000_000][max(0,min(2,voicePause.indexOfSelectedItem))]
+            let delay: UInt64 = [750_000_000,350_000_000,1_300_000_000][max(0,min(2,voicePause.indexOfSelectedItem))]
             try? await Task.sleep(nanoseconds:delay)
             guard !Task.isCancelled, recording, token == voiceGeneration, !lastPartial.isEmpty else { return }
             commitVoice(token)
