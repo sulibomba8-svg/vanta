@@ -4,7 +4,7 @@ Vanta is a native macOS desktop assistant powered by your own model API key. It 
 
 ## Install
 
-Download [Vanta 1.1](https://github.com/sulibomba8-svg/vanta/releases/latest) for Intel or Apple Silicon, extract the ZIP, and move Vanta.app to Applications. Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
+Download [Vanta 1.2](https://github.com/sulibomba8-svg/vanta/releases/latest) for Intel or Apple Silicon, extract the ZIP, and move Vanta.app to Applications. Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
 ## Use Vanta
 
@@ -27,7 +27,7 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-**Release candidate: 1.2 (Build 7).** It checks macOS screen access before enabling the eye, shows recovery steps when capture fails, and restricts the model picker to image-input models. The current published build remains 1.1 until the 1.2 release builds finish. Vanta shows its version in Settings → General, and build ZIPs include it in the filename.
+**Latest published version: 1.2 (Build 7).** It checks macOS screen access before enabling the eye, adds a direct path to Screen Settings, shows recovery steps when capture fails, and restricts model selection to verified image-input models. Intel and Apple Silicon builds passed in GitHub Actions, and both ZIPs are attached to the public release. Vanta shows its version in Settings → General, and build ZIPs include it in the filename.
 
 Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Future updates continue as 1.3, 1.4, and onward.
 
