@@ -5,10 +5,11 @@ Vanta is a local native macOS application. It does not require a Vanta account o
 | Data | Purpose and handling |
 | --- | --- |
 | API keys | Stored in macOS Keychain under the endpoint's own account entry. Sent as an authorization header only to the selected HTTPS endpoint. |
-| Provider, model, endpoint and appearance preferences | Stored locally in macOS UserDefaults. |
+| Provider, model, endpoint, appearance and explicit microphone/screen choices | Stored locally in macOS UserDefaults. |
 | Microphone | Used only when you enable voice input. Transcription uses the on-device macOS speech recognizer; availability varies by language. |
 | Screen | When the eye is enabled, Vanta samples the display containing the active application window locally, excluding its own windows where supported. A recent image and optionally up to 2,400 characters of locally recognized screen text may be included in an active request to the configured provider. Screen text recognition can be turned off in Settings → General. Merely enabling the eye does not continuously upload screenshots. |
-| Spoken replies | Optional, off by default. Uses macOS system speech synthesis; during enabled hands-free playback, optional on-device recognition detects only the interruption phrase. Overlapping speech is discarded and never submitted as a command or sent to a provider. No new Vanta audio service or stored recording. |
+| Spoken replies | Optional, off by default. Uses macOS system speech synthesis; during enabled hands-free playback, optional on-device recognition detects speech distinct from the current playback, without a required phrase. Overlapping speech is discarded and never submitted as a command or sent to a provider. No new Vanta audio service or stored recording. |
+| Task queue | Up to five pending prompts are held in app memory until run or cleared. Screen access is limited by the choice at submission and execution. Prompts are sent only when executed; queued desktop actions require review. |
 | Explicit memory | Up to 50 user-entered preferences stored locally in UserDefaults, disabled by default. Up to three matching preferences may be included in an active model request when enabled. Separate from history. |
 | Prompts and replies | Sent to the configured provider; a limited conversation history is held in app memory. If you opt in to Remember conversation, recent text prompts and replies are saved locally in UserDefaults, can persist across restarts, and may contain screen-derived information from replies. Screenshots are not saved. Stop, Clear conversation, changing provider endpoints, or disabling Remember conversation clears the saved history. |
 | Vision model checks | Test connection and Compare speed send synthetic digit images to your configured provider, never screenshots. Timing results are stored locally for up to 24 hours of recommendation use; provider charges or quotas may apply. |
@@ -20,7 +21,7 @@ The configured provider may retain, log, process, or route requests under its ow
 
 ## Control your data
 
-- Disable the microphone or eye independently, or use Stop to cancel work and turn both off.
+- Disable the microphone or eye independently, or use Stop to cancel work and turn both off. Explicit hands-free and eye choices are restored on launch only if macOS still grants permission. Launch at login is optional and off unless enabled.
 - Delete or clear explicitly saved preferences in Settings → Memory. Disabling memory stops retrieval but retains saved items until deleted.
 - Clear conversation history from the Vanta menu, or turn off optional local history persistence. This does not delete copies already processed by a model provider.
 - Remove stored API keys via macOS Keychain Access when you no longer use them; revoke keys at the provider if compromised.
