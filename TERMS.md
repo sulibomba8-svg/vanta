@@ -22,7 +22,7 @@ Vanta uses the configured model provider through your own account and API key. Y
 
 ## 5. Privacy
 
-See [PRIVACY.md](PRIVACY.md). Enabling screen context permits images of the primary display to be included in model requests. Avoid sharing confidential information, credentials, or private data unless you have the authority and intend to share it with the selected service.
+See [PRIVACY.md](PRIVACY.md). Enabling screen context permits images of the display containing the active application window to be included in model requests. Optional saved preferences may also be supplied to the selected provider when enabled. Avoid sharing confidential information, credentials, or private data unless you have the authority and intend to share it with the selected service.
 
 ## 6. Warranty disclaimer
 

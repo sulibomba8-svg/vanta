@@ -14,7 +14,25 @@ for size in 16 32 128 256 512; do
   double=$((size * 2))
   sips -z "$double" "$double" Assets/VantaIcon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/VantaIcon.icns"
+icon="$bundle/Contents/Resources/VantaIcon.icns"
+if ! iconutil -c icns "$iconset" -o "$icon"; then
+  echo "iconutil unavailable; assembling standard PNG-backed ICNS."
+  chunks="$stage/icon-chunks"
+  : > "$chunks"
+  for entry in "icp4:icon_16x16.png" "icp5:icon_32x32.png" "ic07:icon_128x128.png" "ic08:icon_256x256.png" "ic09:icon_512x512.png" "ic10:icon_512x512@2x.png"; do
+    type="${entry%%:*}"
+    png="$iconset/${entry#*:}"
+    length=$(wc -c < "$png")
+    printf '%s' "$type" >> "$chunks"
+    printf '%08x' "$((length + 8))" | xxd -r -p >> "$chunks"
+    cat "$png" >> "$chunks"
+  done
+  printf 'icns' > "$icon"
+  length=$(wc -c < "$chunks")
+  printf '%08x' "$((length + 8))" | xxd -r -p >> "$icon"
+  cat "$chunks" >> "$icon"
+fi
+test -s "$icon"
 cp Info.plist "$bundle/Contents/Info.plist"
 swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache" -swift-version 5 -target "$(uname -m)-apple-macos14.0" -O Vanta.swift -o "$bundle/Contents/MacOS/Vanta"
 signing_identity="${VANTA_CODESIGN_IDENTITY:--}"

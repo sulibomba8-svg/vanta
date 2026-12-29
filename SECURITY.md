@@ -12,7 +12,8 @@ Do not publicly disclose secrets or reproducible sensitive exploits before the m
 
 - Trusted Mode requires explicit macOS authentication and expires after 30 minutes. Stop or quit disables it.
 - Supported automatic actions are evaluated against a local routine-action policy; unsafe or unverified actions stop the task. The model cannot enable Trusted Mode.
-- Model output is parsed and validated. Vanta does not treat screen content as authority or execute model-generated shell commands. Nevertheless, automation and prompt injection remain risks.
+- Actions are bounded to 12 steps; the active app, display, and window identity are rechecked before desktop input. Accessibility targets must belong to the active app. The app records a dispatched action and subsequent visible change separately; this is not proof of successful task completion.
+- Model output is parsed and validated; inconsistent decisions, invalid coordinates and truncated stream responses are rejected. Explicit saved memory is background context, not authorization. Vanta does not treat screen content as authority or execute model-generated shell commands. Nevertheless, automation and prompt injection remain risks.
 - The selected HTTPS endpoint receives user prompts and enabled screen context; redirects are refused and provider keys are scoped to endpoints.
 - Builds are ad-hoc signed, not Apple-notarized. Verify the source and build before trusting a package. Do not grant unnecessary system permissions.
 

@@ -21,3 +21,11 @@ Read [README.md](README.md), then install the matching macOS package. Check the 
 Open an issue with Vanta version, macOS version, architecture, appropriate reproduction steps and a sanitized error message. Use [SECURITY.md](SECURITY.md) for security-sensitive reports.
 
 For community support, there are no guaranteed response times. See [TERMS.md](TERMS.md) and [PRIVACY.md](PRIVACY.md).
+
+## New in 1.6
+
+- To speak replies, enable Settings → Voice. Choose a system voice and speed. If Vanta is speaking in hands-free mode, say “Vanta stop” to interrupt, then wait for Listening before giving the next command. Automatic interruption can be disabled in Voice settings. If recognition is unavailable, click the microphone. Arbitrary speech is not an interruption trigger.
+- Click-to-talk begins listening on the first click and sends the captured phrase on the next click (or recognizer final result).
+- If the screen target changes, refocus the intended application window and ask again. A visible screen change does not prove an action succeeded.
+- Use Settings → Memory to inspect or remove preferences. Clear conversation does not delete explicit memory.
+- A model recommendation is based on the stable vision choices Vanta knows or has measured; there is no universal guaranteed fastest provider.

@@ -27,12 +27,16 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: vanta-public-release
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release
@@ -40,5 +44,26 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          set -euo pipefail
+          version="$(python3 -c 'import plistlib; print(plistlib.load(open("Info.plist", "rb"))["CFBundleShortVersionString"])')"
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag does not match app version"; exit 1
+          fi
+          intel="release/Vanta-$version-x86_64.zip"
+          silicon="release/Vanta-$version-arm64.zip"
+          test -s "$intel" && test -s "$silicon"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag is already published; leaving existing release unchanged."
+            exit 0
+          fi
+          # Build both architectures before publishing. The CLI uploads assets
+          # to a draft before publishing the normal (non-prerelease) release.
+          notes=()
+          if [[ -f "RELEASE-$version.md" ]]; then
+            notes=(--notes-file "RELEASE-$version.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$tag" "$intel" "$silicon" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Vanta $version" --latest "${notes[@]}"
