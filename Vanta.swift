@@ -340,7 +340,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let prompt = NSTextField()
     private let sendButton = NSButton(), approveButton = NSButton(), rejectButton = NSButton()
     private let reply = NSTextView()
-    private let endpoint = NSTextField(), model = NSTextField(), secret = NSSecureTextField()
+    private let endpoint = NSTextField(), model = NSComboBox(frame: .zero), secret = NSSecureTextField()
     private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
     private let content = NSView()
@@ -829,22 +829,32 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         settings.center()
         endpoint.stringValue = configuredEndpoint
         model.stringValue = configuredModel
+        model.isEditable = true
+        model.completes = true
+        model.maximumVisibleItems = 12
+        model.setAccessibilityLabel("Model ID")
+        model.toolTip = "Choose a model from the provider list, or enter a custom model ID."
         provider.addItems(withTitles: ["NVIDIA", "OpenRouter (free model preset)", "Groq", "Custom HTTPS endpoint"])
         provider.target = self; provider.action = #selector(providerChanged)
         updateProviderSelection()
+        loadCachedModelChoices()
         secret.placeholderString = "Provider API key"
         secret.stringValue = savedKey
         secret.delegate = self
-        endpoint.delegate = self; model.delegate = self
+        endpoint.delegate = self
+        let modelPickerRow = NSStackView(views: [model, button("Load models", action: #selector(loadModelList))])
+        modelPickerRow.spacing = 8
+        modelPickerRow.alignment = .centerY
+        model.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let modelControls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
         settingStatus.font = .systemFont(ofSize: 12)
         settingStatus.maximumNumberOfLines = 3
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
-                    NSTextField(labelWithString: "Vision model"), model,
+                    NSTextField(labelWithString: "Model"), modelPickerRow,
                     NSTextField(labelWithString: "API key — stored in Keychain"), secret,
-                    modelControls, settingStatus], fullWidth: [provider, endpoint, model, secret, settingStatus])
+                    modelControls, settingStatus], fullWidth: [provider, endpoint, modelPickerRow, secret, settingStatus])
 
         themePicker.addItems(withTitles: VantaTheme.allCases.map(\.rawValue))
         positionPicker.addItems(withTitles: ["Top center", "Top left", "Top right"])
@@ -879,7 +889,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let view = NSView()
         view.addSubview(tabs)
         settings.contentView = view
-        settings.setContentSize(NSSize(width: 465, height: 430))
+        settings.setContentSize(NSSize(width: 490, height: 450))
         NSLayoutConstraint.activate([
             tabs.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             tabs.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
@@ -1077,6 +1087,72 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         provider.selectItem(at: index)
     }
 
+    private func loadCachedModelChoices() {
+        let selected = model.stringValue
+        model.removeAllItems()
+        guard let account = try? KeyStore.account(endpoint.stringValue),
+              let choices = UserDefaults.standard.stringArray(forKey: "providerModelChoices:" + account),
+              !choices.isEmpty else {
+            model.stringValue = selected
+            return
+        }
+        model.addItems(withObjectValues: choices)
+        model.stringValue = selected
+    }
+
+    @objc private func loadModelList() {
+        syncEditingKey()
+        saveKeyIfChanged()
+        guard !editingKey.isEmpty else {
+            settingStatus.stringValue = "Enter and save this provider's API key first."
+            return
+        }
+        let selectedModel = model.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let config: ModelConfig
+        do {
+            config = try ModelConfig(endpoint: endpoint.stringValue,
+                                     model: selectedModel.isEmpty ? "model-list" : selectedModel,
+                                     key: editingKey)
+        } catch {
+            settingStatus.stringValue = error.localizedDescription
+            return
+        }
+        let url = config.url.deletingLastPathComponent().appendingPathComponent("models")
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let selectedEndpoint = endpoint.stringValue
+        settingStatus.stringValue = "Loading models…"
+        Task {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard endpoint.stringValue == selectedEndpoint else { return }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(code),
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let entries = object["data"] as? [[String: Any]] else {
+                    throw VantaError(message: "This endpoint did not return an OpenAI-style model list. Enter a model ID manually.")
+                }
+                let choices = Array(Set(entries.compactMap { $0["id"] as? String }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                guard !choices.isEmpty else {
+                    throw VantaError(message: "No models were returned. Enter a model ID manually.")
+                }
+                if let account = try? KeyStore.account(selectedEndpoint) {
+                    UserDefaults.standard.set(choices, forKey: "providerModelChoices:" + account)
+                }
+                model.removeAllItems()
+                model.addItems(withObjectValues: choices)
+                model.stringValue = choices.contains(selectedModel) ? selectedModel : (choices.first ?? selectedModel)
+                settingStatus.stringValue = "Loaded \(choices.count) models. Choose one, then Save."
+            } catch {
+                settingStatus.stringValue = error.localizedDescription
+            }
+        }
+    }
+
     @objc private func providerChanged() {
         // Save the old scoped credential before switching. Never reuse it at a new endpoint.
         saveKeyIfChanged()
@@ -1092,7 +1168,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
            let remembered = UserDefaults.standard.dictionary(forKey: "providerModels")?[account] as? String {
             model.stringValue = remembered
         }
-        settingStatus.stringValue = "Enter this provider's model and key, then Save. Free quotas and vision support vary."
+        loadCachedModelChoices()
+        settingStatus.stringValue = "Choose or load a model, then Save. Vision support varies by model."
     }
 
     private func syncEditingKey() {
