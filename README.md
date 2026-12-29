@@ -9,9 +9,9 @@ Download [Vanta 1.1](https://github.com/sulibomba8-svg/vanta/releases/latest) fo
 ## Use Vanta
 
 - **Appearance:** choose from eight themes (Midnight, Graphite, Arctic, Lavender, Ocean, Forest, Rose, Sand), change island position, reply size and popup duration, or reduce popup motion. The original Midnight palette is the default. Appearance changes are saved locally and take effect immediately.
-- **Models & API:** choose NVIDIA, OpenRouter, Groq, or a custom HTTPS chat-completions endpoint. Load that provider’s model list and select an entry, or type a custom model ID. Paste the provider’s key once; Vanta stores keys separately by endpoint in macOS Keychain. Vision support depends on the selected model.
+- **Models & API:** choose NVIDIA, OpenRouter, Groq, or a custom HTTPS chat-completions endpoint. Vanta lists only models verified to accept image input; load the provider’s model list and select one. Custom endpoints must return image-input modality metadata. Paste the provider’s key once; Vanta stores keys separately by endpoint in macOS Keychain.
 - **Microphone:** start a hands-free voice conversation. Speak, pause briefly, and Vanta displays an animated text reply below the island. No spoken output. The popup fades away automatically; expand the island to see the full last reply. Listening resumes automatically.
-- **Eye:** opt in to screen context. Vanta captures the primary display only when an active request needs a frame; it does not capture continuously while idle. Screen images are sent to your selected provider only during that request.
+- **Eye:** opt in to screen context. Vanta checks that macOS can access the primary display before turning the eye on, then captures only when an active request needs a frame. It does not capture continuously while idle. Screen images are sent to your selected provider only during that request. If macOS permission was just changed, fully quit and reopen Vanta so ScreenCaptureKit can apply it.
 - **Chevron:** expand the island for typed messages, the last reply, and Settings. Vanta automatically recognizes task requests. In normal mode, each model-proposed action requires explicit approval. Mouse and keyboard actions require screen context, Accessibility permission, and the original target app/display.
 - **Open apps:** say or type “Open Notes,” “Launch Safari,” or the exact installed app name. Native macOS app-launching works without an API request or screen capture. More complex model-planned tasks can propose app launching as well.
 - **Shield (Trusted Mode):** read the warning and authenticate with macOS password or Touch ID. Supported routine actions execute without individual confirmation. Unsupported, sensitive, or unverifiable actions stop the task; disable Trusted Mode to review a supported action manually. The mode expires after 30 minutes, and Stop or Quit disables it.
@@ -27,11 +27,11 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-**Latest published version: 1.1 (Build 6).** It adds a provider model picker, on-demand screen capture, smaller screen uploads, a lower NVIDIA reasoning budget, one-time permission-request handling, stable local signing support, and the Intel compiler fix. Both Intel and Apple Silicon builds pass in GitHub Actions. Vanta shows its version in Settings → General, and build ZIPs include it in the filename.
+**Release candidate: 1.2 (Build 7).** It checks macOS screen access before enabling the eye, shows recovery steps when capture fails, and restricts the model picker to image-input models. The current published build remains 1.1 until the 1.2 release builds finish. Vanta shows its version in Settings → General, and build ZIPs include it in the filename.
 
-Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Future updates continue as 1.2, 1.3, and onward.
+Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Future updates continue as 1.3, 1.4, and onward.
 
-Voice input is **turn-based**; response speed and vision support depend on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
+Voice input is **turn-based**; response speed depends on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
 ## Project documentation
 

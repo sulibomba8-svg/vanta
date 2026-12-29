@@ -206,6 +206,59 @@ struct ModelConfig {
     }
 }
 
+enum VisionModels {
+    private static let nvidia = Set([
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "nvidia/nemotron-3_5-super-vl-120b-a12b",
+        "nvidia/nemotron-nano-12b-v2-vl",
+        "nvidia/vila"
+    ])
+    private static let groq = Set([
+        "qwen/qwen3.8-27b",
+        "meta-models/muse-spark-open"
+    ])
+
+    static func listURL(_ url: URL, endpoint: String) -> URL {
+        guard endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "https://openrouter.ai/api/v1",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.queryItems = [
+            URLQueryItem(name: "input_modalities", value: "text,image"),
+            URLQueryItem(name: "output_modalities", value: "text")
+        ]
+        return components.url ?? url
+    }
+
+    static func filter(_ entries: [[String: Any]], endpoint: String) -> [String] {
+        let host = URL(string: endpoint)?.host?.lowercased() ?? ""
+        return Array(Set(entries.compactMap { entry -> String? in
+            guard let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty else { return nil }
+            let supported: Bool
+            if host == "integrate.api.nvidia.com" {
+                supported = nvidia.contains(id.lowercased())
+            } else if host == "api.groq.com" {
+                supported = groq.contains(id.lowercased())
+            } else {
+                let architecture = entry["architecture"] as? [String: Any]
+                let modalities = (architecture?["input_modalities"] as? [String])
+                    ?? (entry["input_modalities"] as? [String])
+                    ?? (entry["supported_modalities"] as? [String])
+                supported = modalities?.contains(where: { $0.lowercased() == "image" }) == true
+            }
+            return supported ? id : nil
+        })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func isKnownModel(_ model: String, endpoint: String) -> Bool {
+        let host = URL(string: endpoint)?.host?.lowercased() ?? ""
+        if host == "integrate.api.nvidia.com" { return nvidia.contains(model.lowercased()) }
+        if host == "api.groq.com" { return groq.contains(model.lowercased()) }
+        guard let account = try? KeyStore.account(endpoint),
+              let choices = UserDefaults.standard.stringArray(forKey: "providerVisionModelChoicesV2:" + account) else { return false }
+        return choices.contains(model)
+    }
+}
+
 enum KeyStore {
     static func account(_ endpoint: String) throws -> String {
         let cfg = try ModelConfig(endpoint: endpoint, model: "_", key: "_")
@@ -831,12 +884,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         settings.center()
         endpoint.stringValue = configuredEndpoint
         model.stringValue = configuredModel
-        model.isEditable = true
-        model.completes = true
+        model.isEditable = false
         model.numberOfVisibleItems = 12
         model.setAccessibilityLabel("Model ID")
-        model.toolTip = "Choose a model from the provider list, or enter a custom model ID."
-        provider.addItems(withTitles: ["NVIDIA", "OpenRouter (free model preset)", "Groq", "Custom HTTPS endpoint"])
+        model.toolTip = "Only models verified to accept image input are listed."
+        provider.addItems(withTitles: ["NVIDIA", "OpenRouter (vision models)", "Groq", "Custom HTTPS endpoint"])
         provider.target = self; provider.action = #selector(providerChanged)
         updateProviderSelection()
         loadCachedModelChoices()
@@ -854,7 +906,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
-                    NSTextField(labelWithString: "Model"), modelPickerRow,
+                    NSTextField(labelWithString: "Vision model"), modelPickerRow,
                     NSTextField(labelWithString: "API key — stored in Keychain"), secret,
                     modelControls, settingStatus], fullWidth: [provider, endpoint, modelPickerRow, secret, settingStatus])
 
@@ -886,6 +938,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let general = settingsTab("General", views: [NSTextField(labelWithString: "About"), aboutStatus,
                     NSTextField(labelWithString: "Permissions"),
                     button("Screen permission", action: #selector(requestScreenPermission)),
+                    button("Open Screen Settings", action: #selector(openScreenSettings)),
                     button("Input permission", action: #selector(requestInputPermission)), generalStatus,
                     NSTextField(labelWithString: "Session"),
                     button("Clear conversation", action: #selector(clearConversation)),
@@ -1099,13 +1152,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let selected = model.stringValue
         model.removeAllItems()
         guard let account = try? KeyStore.account(endpoint.stringValue),
-              let choices = UserDefaults.standard.stringArray(forKey: "providerModelChoices:" + account),
+              let choices = UserDefaults.standard.stringArray(forKey: "providerVisionModelChoicesV2:" + account),
               !choices.isEmpty else {
-            model.stringValue = selected
+            model.stringValue = VisionModels.isKnownModel(selected, endpoint: endpoint.stringValue) ? selected : ""
             return
         }
         model.addItems(withObjectValues: choices)
-        model.stringValue = selected
+        model.stringValue = choices.contains(selected) ? selected : (choices.first ?? "")
     }
 
     @objc private func loadModelList() {
@@ -1125,7 +1178,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             settingStatus.stringValue = error.localizedDescription
             return
         }
-        let url = config.url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
+        let baseURL = config.url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
+        let url = VisionModels.listURL(baseURL, endpoint: endpoint.stringValue)
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "GET"
         request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
@@ -1142,19 +1196,17 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                       let entries = object["data"] as? [[String: Any]] else {
                     throw VantaError(message: "This endpoint did not return an OpenAI-style model list. Enter a model ID manually.")
                 }
-                let choices = Array(Set(entries.compactMap { $0["id"] as? String }
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                let choices = VisionModels.filter(entries, endpoint: selectedEndpoint)
                 guard !choices.isEmpty else {
-                    throw VantaError(message: "No models were returned. Enter a model ID manually.")
+                    throw VantaError(message: "No verified image-input models were returned for this provider.")
                 }
                 if let account = try? KeyStore.account(selectedEndpoint) {
-                    UserDefaults.standard.set(choices, forKey: "providerModelChoices:" + account)
+                    UserDefaults.standard.set(choices, forKey: "providerVisionModelChoicesV2:" + account)
                 }
                 model.removeAllItems()
                 model.addItems(withObjectValues: choices)
-                model.stringValue = selectedModel.isEmpty ? (choices.first ?? "") : selectedModel
-                settingStatus.stringValue = "Loaded \(choices.count) models. Choose one, then Save."
+                model.stringValue = choices.contains(selectedModel) ? selectedModel : (choices.first ?? "")
+                settingStatus.stringValue = "Loaded \(choices.count) verified vision models. Choose one, then Save."
             } catch {
                 settingStatus.stringValue = error.localizedDescription
             }
@@ -1167,7 +1219,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let selected = provider.indexOfSelectedItem
         switch selected {
         case 0: endpoint.stringValue = ModelConfig.defaultEndpoint; model.stringValue = ModelConfig.defaultModel
-        case 1: endpoint.stringValue = "https://openrouter.ai/api/v1"; model.stringValue = "openrouter/free"
+        case 1: endpoint.stringValue = "https://openrouter.ai/api/v1"; model.stringValue = ""
         case 2: endpoint.stringValue = "https://api.groq.com/openai/v1"; model.stringValue = ""
         default: endpoint.stringValue = ""; model.stringValue = ""
         }
@@ -1177,7 +1229,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             model.stringValue = remembered
         }
         loadCachedModelChoices()
-        settingStatus.stringValue = "Choose or load a model, then Save. Vision support varies by model."
+        settingStatus.stringValue = "Only verified image-input models can be selected. Load this provider's list if needed."
     }
 
     private func syncEditingKey() {
@@ -1201,7 +1253,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        if obj.object as? NSTextField === endpoint { syncEditingKey(); updateProviderSelection() }
+        if obj.object as? NSTextField === endpoint { syncEditingKey(); updateProviderSelection(); loadCachedModelChoices() }
         else if obj.object as? NSTextField === secret { saveKeyIfChanged() }
     }
 
@@ -1231,6 +1283,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 throw VantaError(message: "The new key has not been saved to Keychain.")
             }
             _ = try ModelConfig(endpoint: endpoint.stringValue, model: model.stringValue, key: editingKey)
+            guard VisionModels.isKnownModel(model.stringValue, endpoint: endpoint.stringValue) else {
+                throw VantaError(message: "Choose a verified image-input model from the list before saving.")
+            }
             if busy || pending != nil { cancelWork(); resumeListening() }
             configuredEndpoint = endpoint.stringValue
             configuredModel = model.stringValue
@@ -1291,17 +1346,30 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             do {
                 _ = try await request([["role": "user", "content": "Reply OK"]], config: cfg, maxTokens: 128)
                 guard endpoint.stringValue == testingEndpoint, model.stringValue == testingModel else { return }
-                settingStatus.stringValue = "Connection works. Screen support depends on the selected model."
+                settingStatus.stringValue = "Connection works. This model is verified for screen images."
             } catch { if endpoint.stringValue == testingEndpoint, model.stringValue == testingModel { settingStatus.stringValue = error.localizedDescription } }
         }
     }
 
     @objc private func requestScreenPermission() {
-        if ensureScreenPermission() {
-            generalStatus.stringValue = "Screen recording allowed."
-        } else {
-            generalStatus.stringValue = "Turn on Vanta under System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Vanta."
+        guard ensureScreenPermission() else {
+            generalStatus.stringValue = "Turn on Vanta in Screen Settings, then fully quit and reopen it."
+            return
         }
+        generalStatus.stringValue = "Checking screen access…"
+        Task {
+            do {
+                try await validateScreenAccess()
+                generalStatus.stringValue = "Screen access works. Turn on the eye when you want Vanta to use it."
+            } catch {
+                generalStatus.stringValue = screenAccessMessage(error)
+            }
+        }
+    }
+
+    @objc private func openScreenSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
+        NSWorkspace.shared.open(url)
     }
 
     private func ensureScreenPermission() -> Bool {
@@ -1310,6 +1378,24 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         guard !UserDefaults.standard.bool(forKey: key) else { return false }
         UserDefaults.standard.set(true, forKey: key)
         return CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess()
+    }
+
+    private func validateScreenAccess() async throws {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw VantaError(message: screenAccessMessage(nil))
+        }
+        let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard shareable.displays.contains(where: { $0.displayID == CGMainDisplayID() }) else {
+            throw VantaError(message: "macOS allowed screen access, but Vanta cannot find the primary display. Reconnect the display and try again.")
+        }
+    }
+
+    private func screenAccessMessage(_ error: Error?) -> String {
+        if !CGPreflightScreenCaptureAccess() {
+            return "macOS is not granting screen access to this Vanta copy. Open Screen Settings, turn Vanta on, then fully quit and reopen it. If it is already on, remove Vanta from the list and add this copy again."
+        }
+        let detail = error?.localizedDescription ?? "ScreenCaptureKit could not access the display."
+        return "macOS reports screen permission, but Vanta could not read the display: \(detail) Quit and reopen Vanta. If it keeps failing, remove Vanta from Screen Settings and add this copy again."
     }
 
     @objc private func requestInputPermission() {
@@ -1325,12 +1411,27 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         } else {
             guard ensureScreenPermission() else {
                 changeStatus("Screen permission needed")
-                showDetail("Enable Screen & System Audio Recording for Vanta in System Settings, then quit and reopen Vanta.")
+                showDetail("Open Screen Settings, turn Vanta on, then fully quit and reopen it. If it is already on, remove Vanta from the list and add this copy again.")
                 setExpanded(true)
                 return
             }
-            screenOn = true; screenGeneration += 1
-            changeStatus("Screen on")
+            screenGeneration += 1
+            let token = screenGeneration
+            changeStatus("Checking screen access…")
+            Task {
+                do {
+                    try await validateScreenAccess()
+                    guard token == screenGeneration else { return }
+                    screenOn = true
+                    changeStatus(voiceOn ? "Voice on • screen on" : "Screen on")
+                } catch {
+                    guard token == screenGeneration else { return }
+                    changeStatus("Screen unavailable")
+                    showDetail(screenAccessMessage(error))
+                    setExpanded(true)
+                }
+                refreshControls()
+            }
         }
         refreshControls()
     }
@@ -1347,7 +1448,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         if let frame, Date().timeIntervalSince(frame.capturedAt) <= maxAge { return frame }
         let token = screenGeneration
         if let captureTask {
-            let result = try await captureTask.value
+            let result: ScreenFrame
+            do { result = try await captureTask.value }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw VantaError(message: screenAccessMessage(error)) }
             guard screenOn, token == screenGeneration else { throw CancellationError() }
             return result
         }
@@ -1373,7 +1477,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         captureTask = task
         defer { if token == screenGeneration { captureTask = nil } }
-        let captured = try await task.value
+        let captured: ScreenFrame
+        do { captured = try await task.value }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw VantaError(message: screenAccessMessage(error)) }
         guard screenOn, token == screenGeneration else { throw CancellationError() }
         frame = captured
         return captured
