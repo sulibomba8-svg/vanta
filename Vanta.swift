@@ -1117,7 +1117,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             settingStatus.stringValue = error.localizedDescription
             return
         }
-        let url = config.url.deletingLastPathComponent().appendingPathComponent("models")
+        let url = config.url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "GET"
         request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
