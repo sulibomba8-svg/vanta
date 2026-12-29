@@ -1,6 +1,6 @@
 # Vanta
 
-Vanta is a native macOS desktop assistant powered by your own NVIDIA API key. It floats in a compact lavender island near the top of the screen. No Electron, npm, Node.js, browser extension, or third-party app is required.
+Vanta is a native macOS desktop assistant powered by your own model API key. It floats in a compact lavender island near the top of the screen. No Electron, npm, Node.js, browser extension, or third-party app is required.
 
 ## Install
 
@@ -8,12 +8,15 @@ Download the latest successful [macOS build](https://github.com/sulibomba8-svg/v
 
 ## Use Vanta
 
-- **Settings:** paste your NVIDIA API key once. Vanta saves it automatically in macOS Keychain when you finish editing. The key is retained on relaunch; clearing the field does not erase it. Choose a vision-capable model and test the connection.
+- **Settings:** choose NVIDIA, OpenRouter, Groq, or a custom HTTPS chat-completions endpoint. Paste that provider’s key once; Vanta stores keys separately by endpoint in macOS Keychain. Choose a vision-capable model and test the connection.
 - **Microphone:** start a hands-free voice conversation. Speak, pause briefly, and Vanta displays an animated text reply below the island. No spoken output. The popup fades away automatically; expand the island to see the full last reply. Listening resumes automatically.
 - **Eye:** opt in to screen context. Grant macOS Screen Recording permission when prompted. Vanta refreshes the current primary display locally about every two seconds and obtains a fresh frame for questions. It never mirrors your desktop in the window or sends images merely because the eye is enabled.
-- **Chevron:** expand the island for typed messages, the last reply, and Settings. Vanta automatically recognizes task requests. Each model-proposed action requires explicit approval; mouse and keyboard actions also require screen context, Accessibility permission, and the original target app/display.
+- **Chevron:** expand the island for typed messages, the last reply, and Settings. Vanta automatically recognizes task requests. In normal mode, each model-proposed action requires explicit approval. Mouse and keyboard actions require screen context, Accessibility permission, and the original target app/display.
 - **Open apps:** say or type “Open Notes,” “Launch Safari,” or the exact installed app name. Native macOS app-launching works without an API request or screen capture. More complex model-planned tasks can propose app launching as well.
-- **Stop:** cancel the active request and turn off both the microphone and screen context. Vanta's menu-bar item also provides Stop, Settings and Quit.
+- **Shield (Trusted Mode):** read the warning and authenticate with macOS password or Touch ID. Supported routine actions execute without individual confirmation. Unsupported, sensitive, or unverifiable actions stop the task; disable Trusted Mode to review a supported action manually. The mode expires after 30 minutes, and Stop or Quit disables it.
+- **Stop:** cancel the active request, disable Trusted Mode and turn off both the microphone and screen context. Vanta's menu-bar item also provides Clear conversation, Trusted Mode, Stop, Settings and Quit.
+
+Provider API keys are isolated by endpoint. Existing default NVIDIA keys remain accessible; older custom endpoint keys may need to be entered once again. Free quotas and vision models vary. OpenRouter’s free preset is optional, and Groq requires selecting a compatible model. Provider documentation: [NVIDIA](https://build.nvidia.com/), [OpenRouter](https://openrouter.ai/docs/quickstart), [Groq](https://console.groq.com/docs/openai).
 
 The assistant keeps a short conversation history in memory and clears it when stopped. Screenshots and prompts are sent to your configured HTTPS model only when a request is made with screen context enabled. Avoid private onscreen content. Native voice recognition is on-device and depends on your installed language and microphone. Desktop actions are limited to 24 steps; approval and validation reduce risks but do not guarantee safety.
 
@@ -23,6 +26,14 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-0.5.0 introduces the smaller island, silent transient text replies, native application launching, and automatic action routing. Voice input is **turn-based**; response latency and vision compatibility depend on NVIDIA's model and free-tier limits. Arbitrary OS access is not supported; Vanta does not execute model-generated shell commands. Live microphone, permission, and model API behavior still require interactive testing. Vanta is an independent project with its own interface.
+0.6.0 adds authenticated Trusted Mode, provider presets with isolated credentials, and controls for clearing conversation history. Voice input is **turn-based**; response latency and vision compatibility depend on the selected provider, model and usage limits. Arbitrary OS access is not supported; Vanta does not execute model-generated shell commands. Live microphone, permission, and model API behavior still require interactive testing. Vanta is an independent project with its own interface.
+
+## Project documentation
+
+- [Terms and risk notice](TERMS.md)
+- [Privacy notice](PRIVACY.md)
+- [Security policy](SECURITY.md)
+- [Support and troubleshooting](SUPPORT.md)
+- [Contributing](CONTRIBUTING.md)
 
 MIT license.

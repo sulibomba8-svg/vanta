@@ -4,6 +4,7 @@ import Speech
 import ScreenCaptureKit
 import Security
 import ApplicationServices
+import LocalAuthentication
 
 struct VantaError: LocalizedError {
     let message: String
@@ -51,6 +52,46 @@ struct Action: Codable {
         if let key { return "Key: \(key)" }
         if let direction, let amount { return "Scroll \(direction) \(amount)" }
         return type
+    }
+}
+
+// Trusted Mode intentionally fails closed. It runs supported routine UI actions
+// without prompting, but cannot infer consent from screen text or model claims.
+enum TrustedPolicy {
+    private static let sensitive = #"(?i)\b(password|passcode|credential|authenticat(?:e|ion)|keychain|security|payment|checkout|purchase|buy|sell|transfer|bank|trade|trading|delete|erase|remove|publish|submit|send|sign|install|sudo|terminal|reset|format|private key|confirm|accept|allow|approve|share|upload|permission|account recovery)\b"#
+    static func sensitiveText(_ value: String) -> Bool {
+        value.range(of: sensitive, options: .regularExpression) != nil
+    }
+    static func safeApp(_ id: String, name: String = "") -> Bool {
+        guard !id.isEmpty else { return false }
+        let value = (id + " " + name).lowercased()
+        let denied = ["terminal", "iterm", "systempreferences", "systemsettings", "keychain", "password",
+                      "wallet", "bank", "trading", "broker", "authenticator", "installer", "diskutility"]
+        return !denied.contains(where: { value.contains($0) }) && !sensitiveText(name)
+    }
+    static func permits(_ action: Action, appID: String, role: String, label: String, context: String, goal: String) -> Bool {
+        guard (try? action.validate()) != nil, safeApp(appID), !sensitiveText(goal),
+              !sensitiveText(label), !sensitiveText(context),
+              !role.lowercased().contains("secure"), !context.lowercased().contains("securetextfield"),
+              !context.lowercased().contains("password"), !label.lowercased().contains("password") else { return false }
+        let safeNavigation = ["back", "forward", "go back", "go forward", "previous page", "next page",
+                              "show sidebar", "hide sidebar", "sidebar", "zoom in", "zoom out",
+                              "play", "pause", "previous track", "next track", "search", "find", "view"]
+        switch action.type {
+        case "open_app": return safeApp(appID, name: action.text ?? "")
+        case "move", "scroll": return !role.isEmpty
+        case "click":
+            if ["AXTab", "AXTabGroup", "AXMenuBarItem", "AXDisclosureTriangle", "AXScrollBar",
+                "AXTextField", "AXTextArea", "AXSearchField"].contains(role) { return true }
+            return role == "AXButton" && safeNavigation.contains(label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        case "key":
+            return ["TAB", "ESC", "UP", "DOWN", "LEFT", "RIGHT", "META+A", "META+C"].contains(action.key?.uppercased() ?? "")
+        case "type":
+            guard let text = action.text, !text.contains("\n"), !text.contains("\r"), !sensitiveText(text) else { return false }
+            if role == "AXSearchField" || (role == "AXTextField" && label.lowercased().contains("search")) { return true }
+            return ["com.apple.TextEdit", "com.apple.Notes"].contains(appID) && ["AXTextArea", "AXTextField"].contains(role)
+        default: return false // double click, destructive keys, paste and unknown actions require review outside Trusted Mode.
+        }
     }
 }
 
@@ -157,11 +198,31 @@ struct ModelConfig {
 }
 
 enum KeyStore {
-    private static var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "Vanta.NVIDIA", kSecAttrAccount: "api"]
+    static func account(_ endpoint: String) throws -> String {
+        let cfg = try ModelConfig(endpoint: endpoint, model: "_", key: "_")
+        let base = cfg.url.deletingLastPathComponent().deletingLastPathComponent().absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "api@" + base
+    }
+    private static func query(_ endpoint: String) throws -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "Vanta.NVIDIA", kSecAttrAccount: try account(endpoint)]
     }
 
-    static func load() throws -> String {
+    static func load(endpoint: String) throws -> String {
+        try read(try query(endpoint))
+    }
+
+    static func migrateLegacyNVIDIAIfNeeded(endpoint: String) throws {
+        let flag = "providerKeyMigrationV1"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        // Never move an old shared credential to a different provider.
+        if try account(endpoint) == account(ModelConfig.defaultEndpoint), try load(endpoint: endpoint).isEmpty {
+            let old = try read([kSecClass: kSecClassGenericPassword, kSecAttrService: "Vanta.NVIDIA", kSecAttrAccount: "api"])
+            if !old.isEmpty { try save(old, endpoint: endpoint) }
+        }
+        UserDefaults.standard.set(true, forKey: flag)
+    }
+
+    private static func read(_ query: [CFString: Any]) throws -> String {
         var q = query
         q[kSecReturnData] = true
         q[kSecMatchLimit] = kSecMatchLimitOne
@@ -175,10 +236,11 @@ enum KeyStore {
         return key
     }
 
-    static func save(_ key: String) throws {
+    static func save(_ key: String, endpoint: String) throws {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return } // An empty field never erases an existing key.
         let data = Data(key.utf8)
+        let query = try query(endpoint)
         var status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
         if status == errSecItemNotFound {
             var q = query
@@ -209,7 +271,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton()
+    private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
     private let status = NSTextField(labelWithString: "Ready")
     private let dot = NSView()
     private let detail = NSTextField(wrappingLabelWithString: "")
@@ -217,6 +279,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let sendButton = NSButton(), approveButton = NSButton(), rejectButton = NSButton()
     private let reply = NSTextView()
     private let endpoint = NSTextField(), model = NSTextField(), secret = NSSecureTextField()
+    private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
     private let content = NSVisualEffectView()
     private let expandedArea = NSView()
@@ -224,6 +287,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let audio = AVAudioEngine()
 
     private var expanded = false, voiceOn = false, screenOn = false, busy = false
+    private var trustedMode = false
+    private var trustAuthGeneration = 0
+    private var trustContext: LAContext?
+    private var trustExpiry: Task<Void, Never>?
+    private var trustMenuItem: NSMenuItem?
     private var generation = 0, voiceGeneration = 0, screenGeneration = 0
     private var recording = false, tapInstalled = false, voiceFailures = 0
     private var recognition: SFSpeechRecognitionTask?, speechRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -238,6 +306,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var actionGoal = "", previousAction = ""
     private var steps = 0
     private var savedKey = ""
+    private var editingKey = ""
+    private var editingAccount = ""
+    private var editingEndpoint = ModelConfig.defaultEndpoint
     private var keyReadFailed = false
     private var configuredEndpoint = ModelConfig.defaultEndpoint
     private var configuredModel = ModelConfig.defaultModel
@@ -281,7 +352,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     func applicationDidFinishLaunching(_ notification: Notification) {
         configuredEndpoint = UserDefaults.standard.string(forKey: "endpoint") ?? ModelConfig.defaultEndpoint
         configuredModel = UserDefaults.standard.string(forKey: "model") ?? ModelConfig.defaultModel
-        do { savedKey = try KeyStore.load() } catch { keyReadFailed = true }
+        do {
+            try KeyStore.migrateLegacyNVIDIAIfNeeded(endpoint: configuredEndpoint)
+            savedKey = try KeyStore.load(endpoint: configuredEndpoint)
+            editingAccount = try KeyStore.account(configuredEndpoint)
+        } catch { keyReadFailed = true }
+        editingEndpoint = configuredEndpoint; editingKey = savedKey
         buildIsland()
         buildSettings()
         buildToast()
@@ -299,10 +375,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         item.button?.title = "Vanta"
         let menu = NSMenu()
         for (title, selector) in [("Show Vanta", #selector(showIsland)), ("Settings…", #selector(openSettings)),
+                                  ("Trusted Mode", #selector(toggleTrustedMode)), ("Clear conversation", #selector(clearConversation)),
                                   ("Stop session", #selector(stopAll)), ("Quit Vanta", #selector(quit))] {
             let entry = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             entry.target = self
             menu.addItem(entry)
+            if selector == #selector(toggleTrustedMode) { trustMenuItem = entry }
+            if selector == #selector(quit) { entry.keyEquivalent = "q" }
         }
         item.menu = menu
         statusItem = item
@@ -376,8 +455,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         icon(mic, symbol: "mic", label: "Start live voice", action: #selector(toggleVoice))
         icon(screen, symbol: "eye.slash", label: "Enable screen context", action: #selector(toggleScreen))
         icon(stopButton, symbol: "stop.fill", label: "Stop session", action: #selector(stopAll))
+        icon(trustButton, symbol: "shield", label: "Enable Trusted Mode", action: #selector(toggleTrustedMode))
         icon(expandButton, symbol: "chevron.down", label: "Expand conversation", action: #selector(toggleExpanded))
-        let headerStack = NSStackView(views: [dot, labels, mic, screen, stopButton, expandButton])
+        let headerStack = NSStackView(views: [dot, labels, mic, screen, trustButton, stopButton, expandButton])
         headerStack.spacing = 7
         headerStack.alignment = .centerY
         headerStack.translatesAutoresizingMaskIntoConstraints = false
@@ -388,7 +468,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             headerStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)
         ])
-        for b in [mic, screen, stopButton, expandButton] {
+        for b in [mic, screen, trustButton, stopButton, expandButton] {
             b.widthAnchor.constraint(equalToConstant: 27).isActive = true
             b.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
@@ -557,7 +637,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         settings.center()
         endpoint.stringValue = configuredEndpoint
         model.stringValue = configuredModel
-        secret.placeholderString = "NVIDIA API key"
+        provider.addItems(withTitles: ["NVIDIA", "OpenRouter (free model preset)", "Groq", "Custom HTTPS endpoint"])
+        provider.target = self; provider.action = #selector(providerChanged)
+        updateProviderSelection()
+        secret.placeholderString = "Provider API key"
         secret.stringValue = savedKey
         secret.delegate = self
         endpoint.delegate = self; model.delegate = self
@@ -568,7 +651,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let controls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
         settingStatus.font = .systemFont(ofSize: 12)
         settingStatus.maximumNumberOfLines = 3
-        let stack = NSStackView(views: [NSTextField(labelWithString: "NVIDIA endpoint"), endpoint,
+        let stack = NSStackView(views: [NSTextField(labelWithString: "Model provider"), provider,
+                                      NSTextField(labelWithString: "API endpoint"), endpoint,
                                       NSTextField(labelWithString: "Vision model"), model,
                                       NSTextField(labelWithString: "API key — stored in Keychain"), secret,
                                       controls, permissions, settingStatus])
@@ -579,14 +663,14 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let view = NSView()
         view.addSubview(stack)
         settings.contentView = view
-        settings.setContentSize(NSSize(width: 465, height: 350))
+        settings.setContentSize(NSSize(width: 465, height: 405))
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14)
         ])
-        for v in [endpoint, model, secret, settingStatus] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in [provider, endpoint, model, secret, settingStatus] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
     }
 
@@ -613,8 +697,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func changeStatus(_ text: String) {
-        status.stringValue = text
-        status.toolTip = text
+        status.stringValue = trustedMode ? "Auto · " + text : text
+        status.toolTip = trustedMode ? "Trusted Mode active · " + text : text
         dot.layer?.backgroundColor = (busy || recording ? accent : muted.withAlphaComponent(0.55)).cgColor
     }
 
@@ -629,7 +713,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         mic.contentTintColor = voiceOn ? accent : muted
         icon(screen, symbol: screenOn ? "eye.fill" : "eye.slash", label: screenOn ? "Disable screen context" : "Enable screen context", action: #selector(toggleScreen))
         screen.contentTintColor = screenOn ? accent : muted
-        stopButton.isEnabled = voiceOn || screenOn || busy || pending != nil
+        icon(trustButton, symbol: trustedMode ? "checkmark.shield.fill" : "shield", label: trustedMode ? "Disable Trusted Mode" : "Enable Trusted Mode", action: #selector(toggleTrustedMode))
+        trustButton.contentTintColor = trustedMode ? NSColor.systemGreen : muted
+        trustButton.isEnabled = trustedMode || (!busy && pending == nil && trustContext == nil)
+        trustMenuItem?.state = trustedMode ? .on : .off
+        trustMenuItem?.isEnabled = trustButton.isEnabled
+        stopButton.isEnabled = trustedMode || trustContext != nil || voiceOn || screenOn || busy || pending != nil
         sendButton.isEnabled = !busy && pending == nil
         approveButton.isEnabled = pending != nil && !busy
         rejectButton.isEnabled = pending != nil && !busy
@@ -637,18 +726,183 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         rejectButton.isHidden = pending == nil
     }
 
+    @objc private func clearConversation() {
+        guard !busy, pending == nil else { showToast("Stop the current task first."); return }
+        history.removeAll(); actionGoal = ""; previousAction = ""
+        showDetail(""); showReply(""); showToast("Conversation cleared.")
+    }
+
+    @objc private func toggleTrustedMode() {
+        if trustedMode {
+            disableTrustedMode(cancelTask: true)
+            changeStatus("Ready")
+            showToast("Trusted Mode off.")
+            return
+        }
+        guard !busy, pending == nil, trustContext == nil else { return }
+        let warning = NSAlert()
+        warning.messageText = "Enable Trusted Mode?"
+        warning.informativeText = "Vanta can automatically open apps and perform supported routine actions without asking at every step. AI can make mistakes. Keep private content out of view and use Stop immediately if needed. Sensitive, destructive, and unverified actions are blocked in this mode. Trusted Mode expires after 30 minutes or when you stop or quit. Authenticate with your Mac password or Touch ID to continue."
+        warning.addButton(withTitle: "Authenticate")
+        warning.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard warning.runModal() == .alertFirstButtonReturn else { return }
+        let context = LAContext()
+        context.localizedCancelTitle = "Cancel"
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            showToast("Mac authentication is unavailable. Trusted Mode stays off."); return
+        }
+        trustAuthGeneration += 1
+        let token = trustAuthGeneration
+        trustContext = context
+        refreshControls()
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Enable Vanta Trusted Mode for this session") { [weak self] success, _ in
+            Task { @MainActor in
+                guard let self, self.trustAuthGeneration == token else { return }
+                self.trustContext = nil
+                guard success, !self.busy, self.pending == nil else {
+                    self.refreshControls()
+                    self.showToast("Trusted Mode remains off.")
+                    return
+                }
+                self.trustedMode = true
+                self.changeStatus("Ready")
+                self.refreshControls()
+                self.showToast("Trusted Mode on. Stop or tap the shield to disable.")
+                self.trustExpiry = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 30 * 60 * 1_000_000_000)
+                    guard !Task.isCancelled, let self, self.trustedMode else { return }
+                    self.disableTrustedMode(cancelTask: true)
+                    self.changeStatus("Ready")
+                    self.showToast("Trusted Mode expired.")
+                }
+            }
+        }
+    }
+
+    private func disableTrustedMode(cancelTask: Bool) {
+        let wasTrusted = trustedMode
+        trustedMode = false
+        trustAuthGeneration += 1
+        trustContext?.invalidate(); trustContext = nil
+        trustExpiry?.cancel(); trustExpiry = nil
+        if cancelTask && wasTrusted && busy { cancelWork(); resumeListening() }
+        refreshControls()
+    }
+
+    private func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    private func axString(_ element: AXUIElement, _ name: String) -> String {
+        axAttribute(element, name) as? String ?? ""
+    }
+
+    private func axElement(_ value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private func trustedCanExecute(_ action: Action, captured: ScreenFrame?) -> Bool {
+        guard trustedMode, !TrustedPolicy.sensitiveText(actionGoal) else { return false }
+        if action.type == "open_app" {
+            guard let url = AppLauncher.resolve(action.text ?? ""), let id = Bundle(url: url)?.bundleIdentifier else { return false }
+            return TrustedPolicy.permits(action, appID: id, role: "", label: "", context: "", goal: actionGoal)
+        }
+        guard screenOn, AXIsProcessTrusted(), let captured,
+              Date().timeIntervalSince(captured.capturedAt) < 30,
+              captured.displayID == CGMainDisplayID(), captured.bounds == CGDisplayBounds(captured.displayID),
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier == captured.targetPID, front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let id = front.bundleIdentifier, TrustedPolicy.safeApp(id, name: front.localizedName ?? "") else { return false }
+        let app = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        let target: AXUIElement?
+        if ["click", "double_click", "move", "scroll"].contains(action.type) {
+            let point: CGPoint
+            if let x = action.x, let y = action.y {
+                point = CGPoint(x: captured.bounds.minX + (captured.bounds.width - 1) * x / 1000,
+                                y: captured.bounds.minY + (captured.bounds.height - 1) * y / 1000)
+            } else if let cursor = CGEvent(source: nil)?.location { point = cursor }
+            else { return false }
+            var found: AXUIElement?
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, 0.35)
+            let result = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found)
+            target = result == .success ? found : nil
+        } else {
+            target = axElement(axAttribute(app, kAXFocusedUIElementAttribute))
+        }
+        guard let target else { return false }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(target, &pid) == .success, pid == front.processIdentifier else { return false }
+        let role = axString(target, kAXRoleAttribute)
+        let title = axString(target, kAXTitleAttribute)
+        let label = title.isEmpty ? axString(target, kAXDescriptionAttribute) : title
+        var context = [axString(target, kAXSubroleAttribute), axString(target, kAXHelpAttribute),
+                       axString(target, kAXIdentifierAttribute), axString(target, kAXDescriptionAttribute)]
+        var parent = axElement(axAttribute(target, kAXParentAttribute))
+        for _ in 0..<4 {
+            guard let element = parent else { break }
+            context += [axString(element, kAXTitleAttribute), axString(element, kAXDescriptionAttribute),
+                        axString(element, kAXSubroleAttribute)]
+            parent = axElement(axAttribute(element, kAXParentAttribute))
+        }
+        return TrustedPolicy.permits(action, appID: id, role: role, label: label,
+                                     context: context.joined(separator: " "), goal: actionGoal)
+    }
+
+    private func updateProviderSelection() {
+        let value = endpoint.stringValue.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let index = value == ModelConfig.defaultEndpoint ? 0 : value == "https://openrouter.ai/api/v1" ? 1 :
+            value == "https://api.groq.com/openai/v1" ? 2 : 3
+        provider.selectItem(at: index)
+    }
+
+    @objc private func providerChanged() {
+        // Save the old scoped credential before switching. Never reuse it at a new endpoint.
+        saveKeyIfChanged()
+        let selected = provider.indexOfSelectedItem
+        switch selected {
+        case 0: endpoint.stringValue = ModelConfig.defaultEndpoint; model.stringValue = ModelConfig.defaultModel
+        case 1: endpoint.stringValue = "https://openrouter.ai/api/v1"; model.stringValue = "openrouter/free"
+        case 2: endpoint.stringValue = "https://api.groq.com/openai/v1"; model.stringValue = ""
+        default: endpoint.stringValue = ""; model.stringValue = ""
+        }
+        syncEditingKey()
+        if let account = try? KeyStore.account(endpoint.stringValue),
+           let remembered = UserDefaults.standard.dictionary(forKey: "providerModels")?[account] as? String {
+            model.stringValue = remembered
+        }
+        settingStatus.stringValue = "Enter this provider's model and key, then Save. Free quotas and vision support vary."
+    }
+
+    private func syncEditingKey() {
+        let value = endpoint.stringValue
+        let account = (try? KeyStore.account(value)) ?? ""
+        guard account != editingAccount || value != editingEndpoint else { return }
+        if account == editingAccount { editingEndpoint = value; return }
+        editingEndpoint = value; editingAccount = account; editingKey = ""; secret.stringValue = ""
+        guard !account.isEmpty else { return }
+        do { editingKey = try KeyStore.load(endpoint: value); secret.stringValue = editingKey }
+        catch { settingStatus.stringValue = error.localizedDescription }
+    }
+
     @objc private func openSettings() {
-        // A key never needs to be re-entered just to open Settings.
-        if keyReadFailed, let loaded = try? KeyStore.load(), !loaded.isEmpty {
-            savedKey = loaded; secret.stringValue = loaded; keyReadFailed = false
+        if keyReadFailed, let loaded = try? KeyStore.load(endpoint: configuredEndpoint), !loaded.isEmpty {
+            savedKey = loaded; keyReadFailed = false
+            if editingAccount == (try? KeyStore.account(configuredEndpoint)) { editingKey = loaded; secret.stringValue = loaded }
         }
         settings.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        guard obj.object as? NSTextField === secret else { return }
-        saveKeyIfChanged()
+        if obj.object as? NSTextField === endpoint { syncEditingKey(); updateProviderSelection() }
+        else if obj.object as? NSTextField === secret { saveKeyIfChanged() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -656,31 +910,40 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func saveKeyIfChanged() {
+        syncEditingKey()
         let candidate = secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !candidate.isEmpty, candidate != savedKey else { return }
+        guard !editingAccount.isEmpty, !candidate.isEmpty, candidate != editingKey else { return }
         do {
-            try KeyStore.save(candidate)
-            savedKey = candidate
-            keyReadFailed = false
-            settingStatus.stringValue = "API key saved securely."
+            try KeyStore.save(candidate, endpoint: editingEndpoint)
+            editingKey = candidate
+            if editingAccount == (try? KeyStore.account(configuredEndpoint)) { savedKey = candidate; keyReadFailed = false }
+            settingStatus.stringValue = "Provider key saved securely."
             if !busy && !voiceOn { changeStatus("Ready") }
         } catch { settingStatus.stringValue = error.localizedDescription }
     }
 
-    @objc private func saveSettings() {
+    @objc private func saveSettings() { _ = applySettings() }
+
+    private func applySettings() -> Bool {
         saveKeyIfChanged()
         do {
-            guard secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == savedKey else {
+            guard secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == editingKey else {
                 throw VantaError(message: "The new key has not been saved to Keychain.")
             }
-            _ = try ModelConfig(endpoint: endpoint.stringValue, model: model.stringValue, key: savedKey)
+            _ = try ModelConfig(endpoint: endpoint.stringValue, model: model.stringValue, key: editingKey)
+            if busy || pending != nil { cancelWork(); resumeListening() }
             configuredEndpoint = endpoint.stringValue
             configuredModel = model.stringValue
+            savedKey = editingKey
             UserDefaults.standard.set(configuredEndpoint, forKey: "endpoint")
             UserDefaults.standard.set(configuredModel, forKey: "model")
-            secret.stringValue = savedKey
+            var models = UserDefaults.standard.dictionary(forKey: "providerModels") ?? [:]
+            models[editingAccount] = configuredModel
+            UserDefaults.standard.set(models, forKey: "providerModels")
+            secret.stringValue = editingKey
             settingStatus.stringValue = "Settings saved."
-        } catch { settingStatus.stringValue = error.localizedDescription }
+            return true
+        } catch { settingStatus.stringValue = error.localizedDescription; return false }
     }
 
     private func config() throws -> ModelConfig {
@@ -714,16 +977,18 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func testConnection() {
-        saveSettings()
+        guard applySettings() else { return }
         let cfg: ModelConfig
-        do { cfg = try ModelConfig(endpoint: endpoint.stringValue, model: model.stringValue, key: savedKey) }
+        do { cfg = try config() }
         catch { settingStatus.stringValue = error.localizedDescription; return }
         settingStatus.stringValue = "Testing…"
+        let testingEndpoint = configuredEndpoint, testingModel = configuredModel
         Task {
             do {
                 _ = try await request([["role": "user", "content": "Reply OK"]], config: cfg, maxTokens: 128)
+                guard endpoint.stringValue == testingEndpoint, model.stringValue == testingModel else { return }
                 settingStatus.stringValue = "Connection works. Screen support depends on the selected model."
-            } catch { settingStatus.stringValue = error.localizedDescription }
+            } catch { if endpoint.stringValue == testingEndpoint, model.stringValue == testingModel { settingStatus.stringValue = error.localizedDescription } }
         }
     }
 
@@ -841,6 +1106,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         setExpanded(false)
         // Exact user-commanded launches do not need a model or screen capture.
         if let name = AppLauncher.requestedName(text), let appURL = AppLauncher.resolve(name) {
+            if trustedMode && !TrustedPolicy.safeApp(Bundle(url: appURL)?.bundleIdentifier ?? "", name: name) {
+                finishError("Trusted Mode does not open this sensitive app. Turn Trusted Mode off to open it directly.")
+                return
+            }
             changeStatus("Opening…")
             work = Task {
                 do {
@@ -854,7 +1123,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         let cfg: ModelConfig
         do { cfg = try config() } catch {
-            finishError("Add your NVIDIA API key in Settings.")
+            finishError("Add your provider API key in Settings.")
             openSettings()
             return
         }
@@ -918,25 +1187,46 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     finishError("I couldn't find that installed app. Try its exact name.")
                     return
                 }
-                pending = (action, captured); busy = false
-                previousAction = decision.status
-                showReply(decision.status + "\n\nProposed: " + action.description + "\n\nApprove only if this is what you want.")
-                changeStatus("Review action")
-                setExpanded(true)
-                refreshControls()
+                if trustedMode {
+                    guard trustedCanExecute(action, captured: captured) else {
+                        finishError("Trusted Mode stopped: this action is sensitive or could not be verified as routine. Turn off Trusted Mode to review a supported action manually.")
+                        return
+                    }
+                    runAction(action, captured: captured, automatic: true)
+                } else {
+                    pending = (action, captured); busy = false
+                    previousAction = decision.status
+                    showReply(decision.status + "\n\nProposed: " + action.description + "\n\nApprove only if this is what you want.")
+                    changeStatus("Review action")
+                    setExpanded(true)
+                    refreshControls()
+                }
             } catch { if token == generation { finishError(error.localizedDescription) } }
         }
     }
 
     @objc private func approve() {
         guard let (action, captured) = pending, !busy else { return }
+        runAction(action, captured: captured, automatic: false)
+    }
+
+    private func runAction(_ action: Action, captured: ScreenFrame?, automatic: Bool) {
         pending = nil; busy = true
         let token = generation
         refreshControls()
         setExpanded(false)
-        changeStatus(action.type == "open_app" ? "Opening…" : "Focus target • 2 sec")
+        changeStatus(automatic ? "Acting…" : (action.type == "open_app" ? "Opening…" : "Focus target • 2 sec"))
+        if automatic { showToast("Running: " + action.type.replacingOccurrences(of: "_", with: " ")) }
         work = Task {
             do {
+                if automatic {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    guard token == generation, trustedMode else { return }
+                    guard trustedCanExecute(action, captured: captured) else {
+                        finishError("Trusted Mode stopped because the target changed or could not be verified.")
+                        return
+                    }
+                }
                 if action.type == "open_app" {
                     guard let url = AppLauncher.resolve(action.text ?? "") else { throw VantaError(message: "Installed app not found.") }
                     try Task.checkCancellation()
@@ -946,8 +1236,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     if !screenOn { deliver(previousAction + "."); return }
                 } else {
                     guard let captured, screenOn else { throw VantaError(message: "Screen context is off.") }
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
-                    guard token == generation, screenOn else { return }
+                    if !automatic { try await Task.sleep(nanoseconds: 2_000_000_000) }
+                    guard token == generation, screenOn, !automatic || trustedMode else { return }
                     guard AXIsProcessTrusted() else { throw VantaError(message: "Enable Accessibility permission in Settings.") }
                     guard Date().timeIntervalSince(captured.capturedAt) < 45,
                           captured.displayID == CGMainDisplayID(), captured.bounds == CGDisplayBounds(captured.displayID),
@@ -1038,6 +1328,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func stopAll() {
+        disableTrustedMode(cancelTask: false)
         cancelWork()
         hideToast(immediate: true)
         setExpanded(false)
@@ -1221,10 +1512,26 @@ struct Entry {
                 if (try? Decision.parse(#"{"status":"Open","done":false,"action":{"type":"open_app","text":"/tmp/evil.app"}}"#)) != nil {
                     throw VantaError(message: "Invalid app path accepted.")
                 }
+                let click = valid.action!
+                guard TrustedPolicy.permits(click, appID: "com.apple.Safari", role: "AXButton", label: "Back", context: "", goal: "Go back"),
+                      !TrustedPolicy.permits(click, appID: "com.apple.Safari", role: "AXButton", label: "Send", context: "", goal: "Open view"),
+                      !TrustedPolicy.permits(click, appID: "com.apple.Safari", role: "AXTextField", label: "Password", context: "", goal: "Open view"),
+                      !TrustedPolicy.permits(click, appID: "com.apple.Terminal", role: "AXButton", label: "Back", context: "", goal: "Open view"),
+                      !TrustedPolicy.permits(click, appID: "com.apple.Safari", role: "AXButton", label: "Back", context: "Checkout", goal: "Open view") else {
+                    throw VantaError(message: "Trusted action policy failed.")
+                }
+                let enter = try Decision.parse(#"{"status":"Enter","done":false,"action":{"type":"key","key":"ENTER"}}"#).action!
+                guard !TrustedPolicy.permits(enter, appID: "com.apple.Safari", role: "AXTextField", label: "Search", context: "", goal: "Search") else {
+                    throw VantaError(message: "Trusted action policy accepted a submission key.")
+                }
                 _ = try ModelConfig(endpoint: ModelConfig.defaultEndpoint, model: "test", key: "test")
                 if (try? ModelConfig(endpoint: "http://example.com", model: "test", key: "test")) != nil {
                     throw VantaError(message: "Insecure endpoint was accepted.")
                 }
+                let nvidiaScope = try KeyStore.account(ModelConfig.defaultEndpoint)
+                let routerScope = try KeyStore.account("https://openrouter.ai/api/v1")
+                guard nvidiaScope == "api@" + ModelConfig.defaultEndpoint, routerScope != nvidiaScope,
+                      routerScope == (try KeyStore.account("https://openrouter.ai/api/v1/")) else { throw VantaError(message: "Provider credential isolation failed.") }
                 print("Vanta self-test passed.")
                 exit(0)
             } catch { fputs("Self-test failure: \(error)\n", stderr); exit(1) }
