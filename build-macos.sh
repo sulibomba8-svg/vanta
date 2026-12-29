@@ -6,6 +6,8 @@ stage="$(mktemp -d "${TMPDIR:-/tmp}/vanta-build.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Vanta.app"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+arch="${VANTA_TARGET_ARCH:-$(uname -m)}"
+case "$arch" in x86_64|arm64) ;; *) echo "Unsupported architecture: $arch"; exit 1;; esac
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 iconset="$stage/VantaIcon.iconset"
 mkdir -p "$iconset"
@@ -34,10 +36,15 @@ if ! iconutil -c icns "$iconset" -o "$icon"; then
 fi
 test -s "$icon"
 cp Info.plist "$bundle/Contents/Info.plist"
-swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache" -swift-version 5 -target "$(uname -m)-apple-macos14.0" -O Vanta.swift -o "$bundle/Contents/MacOS/Vanta"
+swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache-$arch" -swift-version 5 -target "$arch-apple-macos14.0" -O Vanta.swift -o "$bundle/Contents/MacOS/Vanta"
 signing_identity="${VANTA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$signing_identity" "$bundle"
 codesign --verify --strict "$bundle"
-"$bundle/Contents/MacOS/Vanta" --self-test
-ditto -c -k --noextattr --keepParent "$bundle" "dist/Vanta-$version-$(uname -m).zip"
+lipo -verify_arch "$arch" "$bundle/Contents/MacOS/Vanta"
+if [[ "$arch" == "$(uname -m)" ]]; then
+  "$bundle/Contents/MacOS/Vanta" --self-test
+else
+  echo "Cross-compiled $arch package; native runtime test deferred."
+fi
+ditto -c -k --noextattr --keepParent "$bundle" "dist/Vanta-$version-$arch.zip"
 

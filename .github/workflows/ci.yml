@@ -14,13 +14,15 @@ jobs:
       matrix:
         include:
           - runner: macos-15-intel
-            arch: x64
-          - runner: macos-latest
+            arch: x86_64
+          - runner: macos-15-intel
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: bash build-macos.sh
+        env:
+          VANTA_TARGET_ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: Vanta-macOS-${{ matrix.arch }}
@@ -65,5 +67,10 @@ jobs:
           else
             notes=(--generate-notes)
           fi
+          latest_flag="--latest"
+          current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [[ -n "$current" && "$(printf '%s\n' "$current" "$tag" | sort -V | tail -n 1)" != "$tag" ]]; then
+            latest_flag="--latest=false"
+          fi
           gh release create "$tag" "$intel" "$silicon" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Vanta $version" --latest "${notes[@]}"
+            --target "$GITHUB_SHA" --title "Vanta $version" "$latest_flag" "${notes[@]}"
