@@ -833,7 +833,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         model.stringValue = configuredModel
         model.isEditable = true
         model.completes = true
-        model.maximumVisibleItems = 12
+        model.numberOfVisibleItems = 12
         model.setAccessibilityLabel("Model ID")
         model.toolTip = "Choose a model from the provider list, or enter a custom model ID."
         provider.addItems(withTitles: ["NVIDIA", "OpenRouter (free model preset)", "Groq", "Custom HTTPS endpoint"])
