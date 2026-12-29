@@ -13,6 +13,7 @@
     "dist:mac": "electron-builder --mac dmg zip --publish never",
     "dist:win": "electron-builder --win nsis --publish never",
     "dist:linux": "electron-builder --linux AppImage --publish never",
+    "smoke:packaged": "node smoke-test.js",
     "test": "npm run build && node --test agent-core.test.js"
   },
   "dependencies": {
