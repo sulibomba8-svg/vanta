@@ -40,7 +40,7 @@ swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache-$
 signing_identity="${VANTA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$signing_identity" "$bundle"
 codesign --verify --strict "$bundle"
-lipo -verify_arch "$arch" "$bundle/Contents/MacOS/Vanta"
+lipo "$bundle/Contents/MacOS/Vanta" -verify_arch "$arch"
 if [[ "$arch" == "$(uname -m)" ]]; then
   "$bundle/Contents/MacOS/Vanta" --self-test
 else
