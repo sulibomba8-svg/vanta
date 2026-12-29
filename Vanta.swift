@@ -153,7 +153,16 @@ enum AppLauncher {
                 let bundle = Bundle(url: url)
                 let display = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 let bundleName = bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
-                if [filename, display ?? "", bundleName ?? "", bundle?.bundleIdentifier ?? ""].contains(where: { $0.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+                let candidateNames: [String] = [
+                    filename,
+                    display ?? "",
+                    bundleName ?? "",
+                    bundle?.bundleIdentifier ?? ""
+                ]
+                let matchesTarget = candidateNames.contains { candidate in
+                    candidate.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                }
+                if matchesTarget {
                     matches.append(url)
                 }
             }
@@ -331,9 +340,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let prompt = NSTextField()
     private let sendButton = NSButton(), approveButton = NSButton(), rejectButton = NSButton()
     private let reply = NSTextView()
-    private let endpoint = NSTextField(), model = NSTextField(), secret = NSSecureTextField()
+    private let endpoint = NSTextField(), model = NSComboBox(frame: .zero), secret = NSSecureTextField()
     private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
+    private let aboutStatus = NSTextField(wrappingLabelWithString: "")
     private let content = NSView()
     private let themePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let positionPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -356,7 +366,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var recognition: SFSpeechRecognitionTask?, speechRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
     private var silenceTask: Task<Void, Never>?, listenTimeout: Task<Void, Never>?
-    private var work: Task<Void, Never>?, screenLoop: Task<Void, Never>?, voiceRestart: Task<Void, Never>?
+    private var work: Task<Void, Never>?, voiceRestart: Task<Void, Never>?
     private var lastPartial = ""
     private var frame: ScreenFrame?
     private var captureTask: Task<ScreenFrame, Error>?
@@ -460,7 +470,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { stopAll(); screenLoop?.cancel(); captureTask?.cancel() }
+    func applicationWillTerminate(_ notification: Notification) { stopAll(); captureTask?.cancel() }
 
     private func setupMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -571,6 +581,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         ])
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = muted
+        aboutStatus.textColor = muted
         detail.maximumNumberOfLines = 3
         reply.isEditable = false
         reply.isSelectable = true
@@ -820,22 +831,32 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         settings.center()
         endpoint.stringValue = configuredEndpoint
         model.stringValue = configuredModel
+        model.isEditable = true
+        model.completes = true
+        model.numberOfVisibleItems = 12
+        model.setAccessibilityLabel("Model ID")
+        model.toolTip = "Choose a model from the provider list, or enter a custom model ID."
         provider.addItems(withTitles: ["NVIDIA", "OpenRouter (free model preset)", "Groq", "Custom HTTPS endpoint"])
         provider.target = self; provider.action = #selector(providerChanged)
         updateProviderSelection()
+        loadCachedModelChoices()
         secret.placeholderString = "Provider API key"
         secret.stringValue = savedKey
         secret.delegate = self
-        endpoint.delegate = self; model.delegate = self
+        endpoint.delegate = self
+        let modelPickerRow = NSStackView(views: [model, button("Load models", action: #selector(loadModelList))])
+        modelPickerRow.spacing = 8
+        modelPickerRow.alignment = .centerY
+        model.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let modelControls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
         settingStatus.font = .systemFont(ofSize: 12)
         settingStatus.maximumNumberOfLines = 3
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
-                    NSTextField(labelWithString: "Vision model"), model,
+                    NSTextField(labelWithString: "Model"), modelPickerRow,
                     NSTextField(labelWithString: "API key — stored in Keychain"), secret,
-                    modelControls, settingStatus], fullWidth: [provider, endpoint, model, secret, settingStatus])
+                    modelControls, settingStatus], fullWidth: [provider, endpoint, modelPickerRow, secret, settingStatus])
 
         themePicker.addItems(withTitles: VantaTheme.allCases.map(\.rawValue))
         positionPicker.addItems(withTitles: ["Top center", "Top left", "Top right"])
@@ -857,7 +878,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         generalStatus.font = .systemFont(ofSize: 12)
         generalStatus.maximumNumberOfLines = 4
         generalStatus.stringValue = "Grant only the macOS permissions you need."
-        let general = settingsTab("General", views: [NSTextField(labelWithString: "Permissions"),
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        aboutStatus.font = .systemFont(ofSize: 12)
+        aboutStatus.maximumNumberOfLines = 1
+        aboutStatus.stringValue = "Vanta \(appVersion) · Build \(appBuild)"
+        let general = settingsTab("General", views: [NSTextField(labelWithString: "About"), aboutStatus,
+                    NSTextField(labelWithString: "Permissions"),
                     button("Screen permission", action: #selector(requestScreenPermission)),
                     button("Input permission", action: #selector(requestInputPermission)), generalStatus,
                     NSTextField(labelWithString: "Session"),
@@ -870,7 +897,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let view = NSView()
         view.addSubview(tabs)
         settings.contentView = view
-        settings.setContentSize(NSSize(width: 465, height: 430))
+        settings.setContentSize(NSSize(width: 490, height: 450))
         NSLayoutConstraint.activate([
             tabs.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             tabs.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
@@ -1068,6 +1095,72 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         provider.selectItem(at: index)
     }
 
+    private func loadCachedModelChoices() {
+        let selected = model.stringValue
+        model.removeAllItems()
+        guard let account = try? KeyStore.account(endpoint.stringValue),
+              let choices = UserDefaults.standard.stringArray(forKey: "providerModelChoices:" + account),
+              !choices.isEmpty else {
+            model.stringValue = selected
+            return
+        }
+        model.addItems(withObjectValues: choices)
+        model.stringValue = selected
+    }
+
+    @objc private func loadModelList() {
+        syncEditingKey()
+        saveKeyIfChanged()
+        guard !editingKey.isEmpty else {
+            settingStatus.stringValue = "Enter and save this provider's API key first."
+            return
+        }
+        let selectedModel = model.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let config: ModelConfig
+        do {
+            config = try ModelConfig(endpoint: endpoint.stringValue,
+                                     model: selectedModel.isEmpty ? "model-list" : selectedModel,
+                                     key: editingKey)
+        } catch {
+            settingStatus.stringValue = error.localizedDescription
+            return
+        }
+        let url = config.url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let selectedEndpoint = endpoint.stringValue
+        settingStatus.stringValue = "Loading models…"
+        Task {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard endpoint.stringValue == selectedEndpoint else { return }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(code),
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let entries = object["data"] as? [[String: Any]] else {
+                    throw VantaError(message: "This endpoint did not return an OpenAI-style model list. Enter a model ID manually.")
+                }
+                let choices = Array(Set(entries.compactMap { $0["id"] as? String }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                guard !choices.isEmpty else {
+                    throw VantaError(message: "No models were returned. Enter a model ID manually.")
+                }
+                if let account = try? KeyStore.account(selectedEndpoint) {
+                    UserDefaults.standard.set(choices, forKey: "providerModelChoices:" + account)
+                }
+                model.removeAllItems()
+                model.addItems(withObjectValues: choices)
+                model.stringValue = selectedModel.isEmpty ? (choices.first ?? "") : selectedModel
+                settingStatus.stringValue = "Loaded \(choices.count) models. Choose one, then Save."
+            } catch {
+                settingStatus.stringValue = error.localizedDescription
+            }
+        }
+    }
+
     @objc private func providerChanged() {
         // Save the old scoped credential before switching. Never reuse it at a new endpoint.
         saveKeyIfChanged()
@@ -1083,7 +1176,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
            let remembered = UserDefaults.standard.dictionary(forKey: "providerModels")?[account] as? String {
             model.stringValue = remembered
         }
-        settingStatus.stringValue = "Enter this provider's model and key, then Save. Free quotas and vision support vary."
+        loadCachedModelChoices()
+        settingStatus.stringValue = "Choose or load a model, then Save. Vision support varies by model."
     }
 
     private func syncEditingKey() {
@@ -1161,8 +1255,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         r.httpMethod = "POST"
         r.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.httpBody = try JSONSerialization.data(withJSONObject: ["model": config.model,
-            "messages": messages, "temperature": 0.2, "max_tokens": maxTokens])
+        var body: [String: Any] = ["model": config.model,
+            "messages": messages, "temperature": 0.2, "max_tokens": maxTokens]
+        if config.url.host == "integrate.api.nvidia.com", config.model == ModelConfig.defaultModel {
+            body["reasoning_budget"] = 2048
+        }
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: r)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
@@ -1199,8 +1297,19 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func requestScreenPermission() {
-        if CGPreflightScreenCaptureAccess() { generalStatus.stringValue = "Screen recording allowed." }
-        else { _ = CGRequestScreenCaptureAccess(); generalStatus.stringValue = "Enable Screen Recording in System Settings, then reopen Vanta." }
+        if ensureScreenPermission() {
+            generalStatus.stringValue = "Screen recording allowed."
+        } else {
+            generalStatus.stringValue = "Turn on Vanta under System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Vanta."
+        }
+    }
+
+    private func ensureScreenPermission() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        let key = "screenPermissionPromptedV1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        return CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess()
     }
 
     @objc private func requestInputPermission() {
@@ -1214,16 +1323,14 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             if pending != nil || busy { cancelWork(); resumeListening() }
             changeStatus(voiceOn ? "Voice on • screen off" : "Screen off")
         } else {
-            guard CGPreflightScreenCaptureAccess() else {
-                _ = CGRequestScreenCaptureAccess()
+            guard ensureScreenPermission() else {
                 changeStatus("Screen permission needed")
-                showDetail("Allow Screen Recording in System Settings, then reopen Vanta.")
+                showDetail("Enable Screen & System Audio Recording for Vanta in System Settings, then quit and reopen Vanta.")
                 setExpanded(true)
                 return
             }
             screenOn = true; screenGeneration += 1
             changeStatus("Screen on")
-            startScreenLoop()
         }
         refreshControls()
     }
@@ -1231,26 +1338,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func disableScreen() {
         screenOn = false
         screenGeneration += 1
-        screenLoop?.cancel(); screenLoop = nil
         captureTask?.cancel(); captureTask = nil
         frame = nil
-    }
-
-    private func startScreenLoop() {
-        screenLoop?.cancel()
-        let token = screenGeneration
-        screenLoop = Task {
-            while screenOn && token == screenGeneration && !Task.isCancelled {
-                // Local sampling only; no API call or screen image is sent here.
-                do { _ = try await currentFrame(maxAge: 0) }
-                catch {
-                    if token == screenGeneration && !Task.isCancelled && !busy {
-                        changeStatus("Screen unavailable")
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
     }
 
     private func currentFrame(maxAge: TimeInterval) async throws -> ScreenFrame {
@@ -1271,12 +1360,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             let filter = SCContentFilter(display: display,
                 excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
             let cfg = SCStreamConfiguration()
-            cfg.width = min(display.width, 1600)
+            cfg.width = min(display.width, 1280)
             cfg.height = max(1, Int(Double(display.height) * Double(cfg.width) / Double(display.width)))
             cfg.showsCursor = false
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
             try Task.checkCancellation()
-            guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.68]) else {
+            guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.62]) else {
                 throw VantaError(message: "Screen encoding failed.")
             }
             return ScreenFrame(jpeg: jpeg, capturedAt: Date(), displayID: display.displayID,
@@ -1365,7 +1454,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     messages.append(["role":"user","content":[["type":"text","text":input],
                                      ["type":"image_url","image_url":["url":captured.dataURL]]]])
                 } else { messages.append(["role":"user","content":input]) }
-                let result = try await request(messages, config: cfg, maxTokens: 1500)
+                let result = try await request(messages, config: cfg, maxTokens: 800)
                 try Task.checkCancellation()
                 guard token == generation else { return }
                 // Non-JSON answers are safe to display, but never interpreted as executable commands.
@@ -1559,17 +1648,35 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         refreshControls()
         changeStatus("Connecting microphone…")
         let token = voiceGeneration
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        guard speechStatus != .denied, speechStatus != .restricted else {
+            voiceError("Speech Recognition is off. Enable it for Vanta in System Settings → Privacy & Security → Speech Recognition.")
+            return
+        }
+        let continueWithMicrophone: (SFSpeechRecognizerAuthorizationStatus) -> Void = { [weak self] status in
             Task { @MainActor in
                 guard let self, self.voiceOn, token == self.voiceGeneration else { return }
                 guard status == .authorized else { self.voiceError("Speech recognition permission denied."); return }
-                AVCaptureDevice.requestAccess(for: .audio) { allowed in
-                    Task { @MainActor in
-                        guard self.voiceOn, token == self.voiceGeneration else { return }
-                        if allowed { self.resumeListening() } else { self.voiceError("Microphone permission denied.") }
+                switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                case .authorized:
+                    self.resumeListening()
+                case .notDetermined:
+                    AVCaptureDevice.requestAccess(for: .audio) { allowed in
+                        Task { @MainActor in
+                            guard self.voiceOn, token == self.voiceGeneration else { return }
+                            if allowed { self.resumeListening() }
+                            else { self.voiceError("Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone.") }
+                        }
                     }
+                default:
+                    self.voiceError("Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone.")
                 }
             }
+        }
+        if speechStatus == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization(continueWithMicrophone)
+        } else {
+            continueWithMicrophone(speechStatus)
         }
     }
 
@@ -1760,3 +1867,4 @@ struct Entry {
         app.run()
     }
 }
+
