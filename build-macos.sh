@@ -9,4 +9,6 @@ mkdir -p "$bundle/Contents/MacOS"
 cp Info.plist "$bundle/Contents/Info.plist"
 swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache" -swift-version 5 -target "$(uname -m)-apple-macos14.0" -O Vanta.swift -o "$bundle/Contents/MacOS/Vanta"
 codesign --force --sign - "$bundle"
-ditto -c -k --keepParent "$bundle" "dist/Vanta-$(uname -m).zip"
+codesign --verify --strict "$bundle"
+"$bundle/Contents/MacOS/Vanta" --self-test
+ditto -c -k --noextattr --keepParent "$bundle" "dist/Vanta-$(uname -m).zip"
