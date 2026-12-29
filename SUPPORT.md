@@ -29,3 +29,7 @@ For community support, there are no guaranteed response times. See [TERMS.md](TE
 - If the screen target changes, refocus the intended application window and ask again. A visible screen change does not prove an action succeeded.
 - Use Settings → Memory to inspect or remove preferences. Clear conversation does not delete explicit memory.
 - A model recommendation is based on the stable vision choices Vanta knows or has measured; there is no universal guaranteed fastest provider.
+
+## In-app updates (1.7+)
+
+Open Settings → Updates → Check for updates, then Install and restart if a newer stable release is offered. The first migration from 1.6 or earlier still requires manually installing 1.7. Place Vanta in a writable Applications folder; macOS may ask for App Management permission. If checking the official ZIP checksum or code signature fails, no update is installed. The updater keeps your old app if restart fails; if startup cannot be confirmed while the new app remains running, the backup is retained in a hidden sibling .vanta-update directory. No admin elevation or security bypass is attempted. Unavailable or damaged downloads can still be installed manually from GitHub after verification.

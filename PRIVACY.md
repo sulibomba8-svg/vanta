@@ -28,3 +28,5 @@ The configured provider may retain, log, process, or route requests under its ow
 - Do not share unredacted logs, API keys, screenshots or identifying information in public GitHub issues.
 
 This notice describes the application as implemented; it is not a promise of any third-party service's privacy practices.
+
+In-app update checks contact GitHub's public release API; installation downloads the selected architecture ZIP from GitHub's release asset service. These requests do not contain the model API key, screen data, memory, or prompts.

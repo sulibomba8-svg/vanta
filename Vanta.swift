@@ -552,7 +552,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var keyReadFailed = false
     private var configuredEndpoint = ModelConfig.defaultEndpoint
     private var configuredModel = ModelConfig.defaultModel
-    private var updateDownloadURL: URL?
+    private var updateAsset: VantaUpdateAsset?
+    private var updateInstalling = false
     private var updateCheckGeneration = 0
     private var statusItem: NSStatusItem?
     private var theme = VantaTheme.midnight
@@ -669,6 +670,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         if let last = history.last?["content"] { showReply(last) }
         placeIsland()
         panel.orderFrontRegardless()
+        VantaUpdater.acknowledgeLaunch()
         if savedKey.isEmpty { changeStatus(keyReadFailed ? "Keychain needs attention" : "Add your API key"); openSettings() }
     }
 
@@ -1193,7 +1195,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 
         updateStatus.font = .systemFont(ofSize: 12)
         updateStatus.maximumNumberOfLines = 4
-        downloadUpdateButton.title = "Download update"
+        downloadUpdateButton.title = "Install update"
         downloadUpdateButton.bezelStyle = .rounded
         downloadUpdateButton.target = self
         downloadUpdateButton.action = #selector(downloadUpdate)
@@ -2059,11 +2061,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func checkForUpdates() {
+        guard !updateInstalling else { return }
         updateCheckGeneration += 1
         let token = updateCheckGeneration
-        updateDownloadURL = nil
+        updateAsset = nil
         downloadUpdateButton.isEnabled = false
-        downloadUpdateButton.title = "Download update"
+        downloadUpdateButton.title = "Install update"
         updateStatus.stringValue = "Checking GitHub…"
         Task {
             do {
@@ -2073,7 +2076,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 var request = URLRequest(url: endpoint, timeoutInterval: 20)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
                 request.setValue("Vanta macOS updater", forHTTPHeaderField: "User-Agent")
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let updateSession = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+                defer { updateSession.finishTasksAndInvalidate() }
+                let (data, response) = try await updateSession.data(for: request)
                 guard token == updateCheckGeneration else { return }
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let release = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2087,28 +2092,18 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     throw VantaError(message: "GitHub returned an unsupported version tag.")
                 }
                 let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-                guard Self.isVersion(version, newerThan: current) else {
+                guard VantaUpdateAsset.newer(version, than: current) else {
                     updateStatus.stringValue = "You’re up to date. Vanta \(current) is the latest version."
                     return
                 }
-                let architecture: String
-                #if arch(arm64)
-                architecture = "arm64"
-                #else
-                architecture = "x86_64"
-                #endif
-                let expectedAsset = "Vanta-\(version)-\(architecture).zip"
+                let expectedAsset = "Vanta-\(version)-\(VantaUpdateAsset.architecture).zip"
                 let assets = release["assets"] as? [[String: Any]] ?? []
-                guard let asset = assets.first(where: { $0["name"] as? String == expectedAsset }),
-                      let downloadText = asset["browser_download_url"] as? String,
-                      let downloadURL = URL(string: downloadText), downloadURL.scheme == "https",
-                      downloadURL.host == "github.com",
-                      downloadURL.path.hasPrefix("/sulibomba8-svg/vanta/releases/download/") else {
-                    throw VantaError(message: "Vanta \(version) is published, but its \(architecture) download is not available yet.")
+                guard let asset = assets.first(where: { $0["name"] as? String == expectedAsset }) else {
+                    throw VantaError(message: "Vanta \(version) is published, but its download is not ready.")
                 }
-                updateDownloadURL = downloadURL
-                updateStatus.stringValue = "Vanta \(version) is available for this Mac. Download the ZIP, open it, and replace Vanta in Applications."
-                downloadUpdateButton.title = "Download Vanta \(version)"
+                updateAsset = try VantaUpdateAsset.parse(version: version, asset: asset)
+                updateStatus.stringValue = "Vanta \(version) is available. Install and restart directly from Settings."
+                downloadUpdateButton.title = "Install Vanta \(version)"
                 downloadUpdateButton.isEnabled = true
             } catch {
                 guard token == updateCheckGeneration else { return }
@@ -2118,25 +2113,51 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func downloadUpdate() {
-        guard let url = updateDownloadURL else { return }
-        guard NSWorkspace.shared.open(url) else {
-            updateStatus.stringValue = "Could not open the Vanta download. Try the GitHub Releases page."
+        guard let asset = updateAsset, !updateInstalling else { return }
+        guard !busy, pending == nil else {
+            updateStatus.stringValue = "Finish or stop the active task before installing."
             return
         }
-        updateStatus.stringValue = "The ZIP download opened in your browser. Open it and replace Vanta in Applications."
+        let alert = NSAlert()
+        alert.messageText = "Install Vanta \(asset.version)?"
+        alert.informativeText = "Vanta will verify the download, replace the current app, and restart. Your preferences remain on this Mac."
+        alert.addButton(withTitle: "Install and restart")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: settings) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self, !self.updateInstalling,
+                  !self.busy, self.pending == nil, self.updateAsset?.url == asset.url else { return }
+            self.installUpdate(asset)
+        }
     }
 
-    private static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
-        let candidateParts = candidate.split(separator: ".").compactMap { Int($0) }
-        let currentParts = current.split(separator: ".").compactMap { Int($0) }
-        guard !candidateParts.isEmpty, !currentParts.isEmpty else { return false }
-        for index in 0..<max(candidateParts.count, currentParts.count) {
-            let next = index < candidateParts.count ? candidateParts[index] : 0
-            let installed = index < currentParts.count ? currentParts[index] : 0
-            if next != installed { return next > installed }
+    private func installUpdate(_ asset: VantaUpdateAsset) {
+        updateInstalling = true
+        downloadUpdateButton.isEnabled = false
+        updateStatus.stringValue = "Downloading and verifying Vanta \(asset.version)…"
+        let target = Bundle.main.bundleURL
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        Task {
+            var staged: VantaUpdater.Prepared?
+            do {
+                let prepared = try await Task.detached(priority: .utility) {
+                    try await VantaUpdater.prepare(asset, target: target, previous: current)
+                }.value
+                staged = prepared
+                guard !busy, pending == nil else { throw VantaError(message: "A task started while downloading. Stop it and try again.") }
+                updateStatus.stringValue = "Verified. Restarting Vanta…"
+                try VantaUpdater.launchHelper(prepared)
+                staged = nil // helper owns cleanup and rollback
+                NSApp.terminate(nil)
+            } catch {
+                if let staged { try? FileManager.default.removeItem(at: staged.root) }
+                updateInstalling = false
+                downloadUpdateButton.isEnabled = true
+                updateStatus.stringValue = "Update not installed: " + error.localizedDescription
+            }
         }
-        return false
     }
+
+
 
     @objc private func requestScreenPermission() {
         guard ensureScreenPermission() else {
@@ -2945,6 +2966,19 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
 @main
 struct Entry {
     @MainActor static func main() {
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--apply-vanta-update" {
+            exit(VantaUpdater.apply(CommandLine.arguments))
+        }
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--verify-update-package" {
+            do {
+                try VantaUpdater.verifyPackagedUpdate(URL(fileURLWithPath: CommandLine.arguments[2]), version: CommandLine.arguments[3])
+                print("Vanta update package verification passed.")
+                exit(0)
+            } catch {
+                fputs("Update package verification failed: \(error)\n", stderr)
+                exit(1)
+            }
+        }
         if CommandLine.arguments.contains("--layout-test") {
             _ = NSApplication.shared
             do { try Vanta().layoutSmokeTest(); exit(0) }
@@ -3020,6 +3054,37 @@ struct Entry {
                       !VoiceInterruption.matches("stop the timer"),
                       !VoiceInterruption.matches("Vanta stopping"),
                       !VoiceInterruption.matches("") else { throw VantaError(message: "Voice interruption phrase test failed.") }
+                guard VantaUpdateAsset.newer("1.10", than: "1.7"),
+                      !VantaUpdateAsset.newer("1.7.0", than: "1.7"),
+                      !VantaUpdateAsset.newer("1.6", than: "1.7"),
+                      !VantaUpdateAsset.newer("1.bad", than: "1.7"),
+                      VantaUpdater.safeArchivePath("Vanta.app/Contents/MacOS/Vanta"),
+                      !VantaUpdater.safeArchivePath("Vanta.app/../outside"),
+                      !VantaUpdater.safeArchivePath("/Vanta.app/Contents/MacOS/Vanta"),
+                      !VantaUpdateRedirect.allowed(URL(string:"https://github.com.evil.test/file")),
+                      VantaUpdateRedirect.allowed(URL(string:"https://release-assets.githubusercontent.com/file")) else {
+                    throw VantaError(message: "Updater validation failed.")
+                }
+                let name = "Vanta-1.8-\(VantaUpdateAsset.architecture).zip"
+                let asset: [String:Any] = ["name": name, "state":"uploaded", "size":1234,
+                    "browser_download_url":"https://github.com/sulibomba8-svg/vanta/releases/download/v1.8/\(name)",
+                    "digest":"sha256:" + String(repeating:"a", count:64)]
+                _ = try VantaUpdateAsset.parse(version: "1.8", asset: asset)
+                var invalidAsset = asset; invalidAsset["digest"] = "bad"
+                guard (try? VantaUpdateAsset.parse(version:"1.8",asset:invalidAsset)) == nil else {
+                    throw VantaError(message: "Updater accepted invalid checksum.")
+                }
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("vanta-swap-test-" + UUID().uuidString)
+                try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+                defer { try? FileManager.default.removeItem(at:root) }
+                let aURL = root.appendingPathComponent("a"), bURL = root.appendingPathComponent("b")
+                try Data("old".utf8).write(to:aURL); try Data("new".utf8).write(to:bURL)
+                try VantaUpdater.swap(aURL,bURL)
+                guard try Data(contentsOf:aURL) == Data("new".utf8), try Data(contentsOf:bURL) == Data("old".utf8) else {
+                    throw VantaError(message: "Atomic update swap failed.")
+                }
+                try VantaUpdater.swap(aURL,bURL)
+                guard try Data(contentsOf:aURL) == Data("old".utf8) else { throw VantaError(message:"Updater rollback failed.") }
                 print("Vanta self-test passed.")
                 exit(0)
             } catch { fputs("Self-test failure: \(error)\n", stderr); exit(1) }

@@ -18,3 +18,7 @@ Do not publicly disclose secrets or reproducible sensitive exploits before the m
 - Builds are ad-hoc signed, not Apple-notarized. Verify the source and build before trusting a package. Do not grant unnecessary system permissions.
 
 If you suspect a compromised credential, revoke it at the provider and remove the associated Keychain entry.
+
+## In-app updates (1.7+)
+
+The updater only accepts stable releases from this repository and the exact architecture ZIP, checks the API's SHA-256 digest and size, limits archive contents, verifies the app bundle identifier, version, architecture, and macOS code signature, and preserves an existing Developer ID team. GitHub ad-hoc signatures verify bundle integrity, not a publisher identity; trust still depends on the GitHub repository and HTTPS. Updates require explicit in-app approval and a writable app location. An unprivileged helper waits for Vanta to exit, atomically swaps the bundle, and retains the old copy until launch confirmation. No administrator escalation, shell downloaded from a server, or quarantine bypass is used.
