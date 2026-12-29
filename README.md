@@ -1,10 +1,12 @@
+<p align="center"><img src="Assets/VantaIcon.png" alt="Vanta glass app icon" width="116"></p>
+
 # Vanta
 
 Vanta is a native macOS desktop assistant powered by your own model API key. It floats in a compact customizable island near the top of the screen. No Electron, npm, Node.js, browser extension, or third-party app is required.
 
 ## Install
 
-Download [Vanta 1.3](https://github.com/sulibomba8-svg/vanta/releases/latest) for Intel or Apple Silicon, extract the ZIP, and move Vanta.app to Applications. Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
+Download **Vanta 1.4** for [Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v1.4/Vanta-1.4-arm64.zip) or [Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v1.4/Vanta-1.4-x86_64.zip). Extract the ZIP and move Vanta.app to Applications. [All releases](https://github.com/sulibomba8-svg/vanta/releases/latest). Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
 ## Use Vanta
 
@@ -27,11 +29,11 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-**Latest published version: 1.3.** Settings → Updates checks GitHub for the latest stable release and offers the ZIP for this Mac’s architecture. Intel and Apple Silicon builds passed, and both downloads are attached to the public release. Updating downloads the ZIP; open it and replace Vanta in Applications.
+**Latest published version: 1.4.** Vanta has a new frosted glass app icon, live text streaming for compatible providers, faster voice pause detection, smaller screen uploads and cached display discovery. Intel and Apple Silicon builds passed and both downloads are attached to the stable public release. Use Settings → Updates to check for the next release.
 
-Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Version 1.3 added the in-app stable release checker. Future updates continue as 1.4, 1.5, and onward.
+Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Version 1.3 added the in-app stable release checker. Version 1.4 adds the official glass icon and performance improvements. Future updates continue as 1.5, 1.6, and onward.
 
-Voice input is **turn-based**; response speed depends on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
+Voice input is **turn-based**, and compatible providers stream conversational replies. Response speed depends on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
 ## Project documentation
 
