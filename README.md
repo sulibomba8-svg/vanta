@@ -4,7 +4,7 @@ Vanta is a native macOS desktop assistant powered by your own model API key. It 
 
 ## Install
 
-Download the latest successful [macOS build](https://github.com/sulibomba8-svg/vanta/actions) for your Mac (Intel x64 or Apple Silicon arm64). Extract the artifact and inner ZIP, then move Vanta.app to Applications. Requires macOS 14 or newer. The builds are ad-hoc signed, not Apple-notarized.
+Download the latest successful [macOS build](https://github.com/sulibomba8-svg/vanta/actions) for your Mac (Intel x64 or Apple Silicon arm64). Extract the artifact and inner ZIP, then move Vanta.app to Applications. Requires macOS 14 or newer. Current GitHub artifacts are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
 ## Use Vanta
 
@@ -27,7 +27,11 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-0.6.1 adds eight themes and organized settings tabs; 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and controls for clearing conversation history. Voice input is **turn-based**; response latency and vision compatibility depend on the selected provider, model and usage limits. Arbitrary OS access is not supported; Vanta does not execute model-generated shell commands. Live microphone, permission, and model API behavior still require interactive testing. Vanta is an independent project with its own interface.
+**Latest released version: 0.6.1.** It adds eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls.
+
+**In development:** the review branch adds a provider model picker, on-demand screen capture, smaller screen uploads, a lower NVIDIA reasoning budget, one-time permission-request handling, stable local signing support, and an Intel compiler fix. These changes still need a full macOS build and interactive permission/API checks before release.
+
+Voice input is **turn-based**; response speed and vision support depend on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
 ## Project documentation
 
