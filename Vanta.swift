@@ -1170,8 +1170,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         r.httpMethod = "POST"
         r.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.httpBody = try JSONSerialization.data(withJSONObject: ["model": config.model,
-            "messages": messages, "temperature": 0.2, "max_tokens": maxTokens])
+        var body: [String: Any] = ["model": config.model,
+            "messages": messages, "temperature": 0.2, "max_tokens": maxTokens]
+        if config.url.host == "integrate.api.nvidia.com", config.model == ModelConfig.defaultModel {
+            body["reasoning_budget"] = 2048
+        }
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: r)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
