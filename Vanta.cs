@@ -26,7 +26,7 @@ class Vanta : Form {
     SpeechRecognitionEngine recognizer; SpeechSynthesizer synthesizer; bool recording, running; int generation, steps; string instruction="", previous="";
     CancellationTokenSource cancellation;
     Dictionary<string,object> pending;
-    [STAThread] static void Main(){ SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Application.Run(new Vanta()); }
+    [STAThread] static int Main(string[] args){ SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); if(args.Length==1&&args[0]=="--smoke-test"){try{using(var app=new Vanta()){app.CreateControl();app.PerformLayout();}return 0;}catch{return 1;}} Application.Run(new Vanta()); return 0; }
     Vanta(){
         Text="Vanta | Native desktop assistant"; Size=new Size(1000,750); MinimumSize=new Size(760,560);
         var root=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(16), ColumnCount=1, RowCount=10 };
@@ -39,7 +39,7 @@ class Vanta : Form {
         root.Controls.Add(new Label { Text="Describe a desktop task",AutoSize=true }); goal.Dock=DockStyle.Fill; root.Controls.Add(goal);
         var bar=new FlowLayoutPanel { Dock=DockStyle.Fill,AutoSize=true }; Configure(start,"Start",async(s,e)=>await Begin()); Configure(approve,"Approve action",async(s,e)=>await Approve()); Configure(stop,"Stop",(s,e)=>Cancel()); Configure(voice,"Record voice",(s,e)=>Voice()); approve.Enabled=false; stop.Enabled=false; read.Text="Read result aloud"; read.AutoSize=true; bar.Controls.AddRange(new Control[]{start,approve,stop,voice,read}); root.Controls.Add(bar);
         root.Controls.Add(new Label { Text="Screenshots are sent only during an active task. Review each action before approval.",AutoSize=true });
-        var split=new SplitContainer { Dock=DockStyle.Fill,SplitterDistance=450,Width=880 }; preview.Dock=DockStyle.Fill; preview.SizeMode=PictureBoxSizeMode.Zoom; preview.BackColor=Color.FromArgb(30,34,40); split.Panel1.Controls.Add(preview); log.Dock=DockStyle.Fill; log.Multiline=true; log.ReadOnly=true; log.ScrollBars=ScrollBars.Vertical; split.Panel2.Controls.Add(log); root.Controls.Add(split);
+        var split=new SplitContainer { Width=880,SplitterDistance=450,Dock=DockStyle.Fill }; preview.Dock=DockStyle.Fill; preview.SizeMode=PictureBoxSizeMode.Zoom; preview.BackColor=Color.FromArgb(30,34,40); split.Panel1.Controls.Add(preview); log.Dock=DockStyle.Fill; log.Multiline=true; log.ReadOnly=true; log.ScrollBars=ScrollBars.Vertical; split.Panel2.Controls.Add(log); root.Controls.Add(split);
         LoadSettings(); Log("Ready. No separate runtime or browser is needed on supported Windows versions.");
         FormClosing+=(s,e)=>{Cancel(); if(recognizer!=null) recognizer.Dispose(); if(synthesizer!=null) synthesizer.Dispose();};
     }
