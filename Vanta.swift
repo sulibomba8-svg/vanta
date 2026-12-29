@@ -153,7 +153,16 @@ enum AppLauncher {
                 let bundle = Bundle(url: url)
                 let display = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 let bundleName = bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
-                if [filename, display ?? "", bundleName ?? "", bundle?.bundleIdentifier ?? ""].contains(where: { $0.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+                let candidateNames: [String] = [
+                    filename,
+                    display ?? "",
+                    bundleName ?? "",
+                    bundle?.bundleIdentifier ?? ""
+                ]
+                let matchesTarget = candidateNames.contains { candidate in
+                    candidate.compare(target, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                }
+                if matchesTarget {
                     matches.append(url)
                 }
             }
@@ -356,7 +365,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var recognition: SFSpeechRecognitionTask?, speechRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
     private var silenceTask: Task<Void, Never>?, listenTimeout: Task<Void, Never>?
-    private var work: Task<Void, Never>?, screenLoop: Task<Void, Never>?, voiceRestart: Task<Void, Never>?
+    private var work: Task<Void, Never>?, voiceRestart: Task<Void, Never>?
     private var lastPartial = ""
     private var frame: ScreenFrame?
     private var captureTask: Task<ScreenFrame, Error>?
@@ -460,7 +469,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { stopAll(); screenLoop?.cancel(); captureTask?.cancel() }
+    func applicationWillTerminate(_ notification: Notification) { stopAll(); captureTask?.cancel() }
 
     private func setupMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -1199,8 +1208,19 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func requestScreenPermission() {
-        if CGPreflightScreenCaptureAccess() { generalStatus.stringValue = "Screen recording allowed." }
-        else { _ = CGRequestScreenCaptureAccess(); generalStatus.stringValue = "Enable Screen Recording in System Settings, then reopen Vanta." }
+        if ensureScreenPermission() {
+            generalStatus.stringValue = "Screen recording allowed."
+        } else {
+            generalStatus.stringValue = "Turn on Vanta under System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Vanta."
+        }
+    }
+
+    private func ensureScreenPermission() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        let key = "screenPermissionPromptedV1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        return CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess()
     }
 
     @objc private func requestInputPermission() {
@@ -1214,16 +1234,14 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             if pending != nil || busy { cancelWork(); resumeListening() }
             changeStatus(voiceOn ? "Voice on • screen off" : "Screen off")
         } else {
-            guard CGPreflightScreenCaptureAccess() else {
-                _ = CGRequestScreenCaptureAccess()
+            guard ensureScreenPermission() else {
                 changeStatus("Screen permission needed")
-                showDetail("Allow Screen Recording in System Settings, then reopen Vanta.")
+                showDetail("Enable Screen & System Audio Recording for Vanta in System Settings, then quit and reopen Vanta.")
                 setExpanded(true)
                 return
             }
             screenOn = true; screenGeneration += 1
             changeStatus("Screen on")
-            startScreenLoop()
         }
         refreshControls()
     }
@@ -1231,26 +1249,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func disableScreen() {
         screenOn = false
         screenGeneration += 1
-        screenLoop?.cancel(); screenLoop = nil
         captureTask?.cancel(); captureTask = nil
         frame = nil
-    }
-
-    private func startScreenLoop() {
-        screenLoop?.cancel()
-        let token = screenGeneration
-        screenLoop = Task {
-            while screenOn && token == screenGeneration && !Task.isCancelled {
-                // Local sampling only; no API call or screen image is sent here.
-                do { _ = try await currentFrame(maxAge: 0) }
-                catch {
-                    if token == screenGeneration && !Task.isCancelled && !busy {
-                        changeStatus("Screen unavailable")
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
     }
 
     private func currentFrame(maxAge: TimeInterval) async throws -> ScreenFrame {
@@ -1271,12 +1271,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             let filter = SCContentFilter(display: display,
                 excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
             let cfg = SCStreamConfiguration()
-            cfg.width = min(display.width, 1600)
+            cfg.width = min(display.width, 1280)
             cfg.height = max(1, Int(Double(display.height) * Double(cfg.width) / Double(display.width)))
             cfg.showsCursor = false
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
             try Task.checkCancellation()
-            guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.68]) else {
+            guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.62]) else {
                 throw VantaError(message: "Screen encoding failed.")
             }
             return ScreenFrame(jpeg: jpeg, capturedAt: Date(), displayID: display.displayID,
@@ -1365,7 +1365,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     messages.append(["role":"user","content":[["type":"text","text":input],
                                      ["type":"image_url","image_url":["url":captured.dataURL]]]])
                 } else { messages.append(["role":"user","content":input]) }
-                let result = try await request(messages, config: cfg, maxTokens: 1500)
+                let result = try await request(messages, config: cfg, maxTokens: 800)
                 try Task.checkCancellation()
                 guard token == generation else { return }
                 // Non-JSON answers are safe to display, but never interpreted as executable commands.
@@ -1559,17 +1559,35 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         refreshControls()
         changeStatus("Connecting microphone…")
         let token = voiceGeneration
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        guard speechStatus != .denied, speechStatus != .restricted else {
+            voiceError("Speech Recognition is off. Enable it for Vanta in System Settings → Privacy & Security → Speech Recognition.")
+            return
+        }
+        let continueWithMicrophone: (SFSpeechRecognizerAuthorizationStatus) -> Void = { [weak self] status in
             Task { @MainActor in
                 guard let self, self.voiceOn, token == self.voiceGeneration else { return }
                 guard status == .authorized else { self.voiceError("Speech recognition permission denied."); return }
-                AVCaptureDevice.requestAccess(for: .audio) { allowed in
-                    Task { @MainActor in
-                        guard self.voiceOn, token == self.voiceGeneration else { return }
-                        if allowed { self.resumeListening() } else { self.voiceError("Microphone permission denied.") }
+                switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                case .authorized:
+                    self.resumeListening()
+                case .notDetermined:
+                    AVCaptureDevice.requestAccess(for: .audio) { allowed in
+                        Task { @MainActor in
+                            guard self.voiceOn, token == self.voiceGeneration else { return }
+                            if allowed { self.resumeListening() }
+                            else { self.voiceError("Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone.") }
+                        }
                     }
+                default:
+                    self.voiceError("Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone.")
                 }
             }
+        }
+        if speechStatus == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization(continueWithMicrophone)
+        } else {
+            continueWithMicrophone(speechStatus)
         }
     }
 
@@ -1760,3 +1778,4 @@ struct Entry {
         app.run()
     }
 }
+
