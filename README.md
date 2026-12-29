@@ -4,7 +4,7 @@ Vanta is a native macOS desktop assistant powered by your own model API key. It 
 
 ## Install
 
-Download the latest successful [macOS build](https://github.com/sulibomba8-svg/vanta/actions) for your Mac (Intel x64 or Apple Silicon arm64). Extract the artifact and inner ZIP, then move Vanta.app to Applications. Requires macOS 14 or newer. Current GitHub artifacts are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`. Build ZIPs include the app version in the filename.
+Download [Vanta 1.1](https://github.com/sulibomba8-svg/vanta/releases/latest) for Intel or Apple Silicon, extract the ZIP, and move Vanta.app to Applications. Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
 ## Use Vanta
 
@@ -27,9 +27,9 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-**Latest published build: 0.6.1. Current development version: 1.1 (Build 6).** The app shows its version in Settings → General, and build ZIP filenames include it. Future updates continue as 1.2, 1.3, and onward.
+**Latest published version: 1.1 (Build 6).** It adds a provider model picker, on-demand screen capture, smaller screen uploads, a lower NVIDIA reasoning budget, one-time permission-request handling, stable local signing support, and the Intel compiler fix. Both Intel and Apple Silicon builds pass in GitHub Actions. Vanta shows its version in Settings → General, and build ZIPs include it in the filename.
 
-**In development:** version 1.1 adds a provider model picker, on-demand screen capture, smaller screen uploads, a lower NVIDIA reasoning budget, one-time permission-request handling, stable local signing support, and an Intel compiler fix. These changes still need a full macOS build and interactive permission/API checks before release.
+Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Future updates continue as 1.2, 1.3, and onward.
 
 Voice input is **turn-based**; response speed and vision support depend on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
