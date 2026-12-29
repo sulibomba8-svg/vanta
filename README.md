@@ -6,7 +6,7 @@ A native desktop assistant for macOS and Windows using your own NVIDIA API key. 
 
 Download the matching artifact from the latest successful [GitHub Actions build](https://github.com/sulibomba8-svg/vanta/actions). Extract the downloaded artifact ZIP first.
 
-- **macOS 14 or later:** open the DMG for your Mac's processor (Intel x64 or Apple silicon arm64), then copy Vanta.app into Applications. Builds are ad-hoc signed and not notarized.
+- **macOS 14 or later:** extract the Vanta ZIP for your Mac's processor (Intel x64 or Apple silicon arm64), then copy Vanta.app into Applications. Builds are ad-hoc signed and not notarized.
 - **Windows 11/10 x64 with .NET Framework 4.8:** extract and open Vanta.exe. It uses the Windows-provided framework. No separate installer or runtime is bundled or required on these supported systems.
 
 ## Getting started
@@ -22,7 +22,7 @@ Screen images are transmitted to your configured HTTPS service during task runs.
 
 Only developers need build tools: Apple Xcode Command Line Tools on macOS and the Microsoft .NET Framework 4.8 developer targeting pack on Windows. No third-party libraries are used.
 
-macOS: `bash build-macos.sh` → `dist/Vanta-<architecture>.dmg`
+macOS: `bash build-macos.sh` → `dist/Vanta-<architecture>.zip`
 
 Windows: `powershell -File build-windows.ps1` → `dist/Vanta.exe`
 
