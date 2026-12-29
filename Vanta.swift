@@ -343,6 +343,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let endpoint = NSTextField(), model = NSComboBox(frame: .zero), secret = NSSecureTextField()
     private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
+    private let aboutStatus = NSTextField(wrappingLabelWithString: "")
     private let content = NSView()
     private let themePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let positionPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -580,6 +581,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         ])
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = muted
+        aboutStatus.textColor = muted
         detail.maximumNumberOfLines = 3
         reply.isEditable = false
         reply.isSelectable = true
@@ -876,7 +878,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         generalStatus.font = .systemFont(ofSize: 12)
         generalStatus.maximumNumberOfLines = 4
         generalStatus.stringValue = "Grant only the macOS permissions you need."
-        let general = settingsTab("General", views: [NSTextField(labelWithString: "Permissions"),
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
+        aboutStatus.font = .systemFont(ofSize: 12)
+        aboutStatus.maximumNumberOfLines = 1
+        aboutStatus.stringValue = "Vanta \(appVersion) · Build \(appBuild)"
+        let general = settingsTab("General", views: [NSTextField(labelWithString: "About"), aboutStatus,
+                    NSTextField(labelWithString: "Permissions"),
                     button("Screen permission", action: #selector(requestScreenPermission)),
                     button("Input permission", action: #selector(requestInputPermission)), generalStatus,
                     NSTextField(labelWithString: "Session"),
