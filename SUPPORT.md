@@ -7,10 +7,11 @@ Read [README.md](README.md), then install the matching macOS package. Check the 
 ## Troubleshooting
 
 - **API key rejected**: check the selected provider, key and model. Keys are stored separately for each endpoint; switching providers does not reuse the old key.
-- **Model not found or invalid response**: choose a supported chat-completions model; vision capability is required for screen questions.
+- **Model not found or invalid response**: choose a supported chat-completions model; vision capability is required. In Settings → Models, Test connection checks real image recognition using a synthetic image. Compare speed measures up to three candidates using your API quota. Preview models are labeled; a short benchmark cannot guarantee future performance.
 - **Free rate limit**: wait for the provider's limit to reset or choose another available free model. Vanta never changes billing settings.
-- **Screen unavailable**: grant Screen Recording in System Settings and relaunch the app.
+- **Screen unavailable**: use Settings → General → Check permissions, grant Screen Recording and relaunch. Screen permission performs a small local capture to verify access.
 - **Input control not working**: grant Accessibility permission. Trusted Mode stops when a target cannot be verified.
+- **Shortcut unavailable**: Control–Option–V opens the composer when Vanta is running. Some apps or macOS shortcuts may already use that combination.
 - **Voice unavailable**: check microphone and speech recognition permissions, language and on-device recognition availability.
 - **Trusted Mode unavailable**: verify that macOS device-owner authentication is working. Enabling the mode requires authentication each session.
 - **App does not open**: verify macOS 14+, package architecture and the status of the build. Vanta is experimental and not yet notarized.

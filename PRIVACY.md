@@ -7,8 +7,9 @@ Vanta is a local native macOS application. It does not require a Vanta account o
 | API keys | Stored in macOS Keychain under the endpoint's own account entry. Sent as an authorization header only to the selected HTTPS endpoint. |
 | Provider, model, endpoint and appearance preferences | Stored locally in macOS UserDefaults. |
 | Microphone | Used only when you enable voice input. Transcription uses the on-device macOS speech recognizer; availability varies by language. |
-| Screen | When the eye is enabled, Vanta samples the primary screen locally, excluding its own windows where supported. A recent image may be included in a request to the configured provider. Merely enabling the eye does not continuously upload screenshots. |
-| Prompts and replies | Sent to the configured provider; a limited conversation history is held in app memory and cleared by Stop, Clear conversation, or app exit. |
+| Screen | When the eye is enabled, Vanta samples the primary screen locally, excluding its own windows where supported. A recent image and optionally up to 2,400 characters of locally recognized screen text may be included in an active request to the configured provider. Screen text recognition can be turned off in Settings → General. Merely enabling the eye does not continuously upload screenshots. |
+| Prompts and replies | Sent to the configured provider; a limited conversation history is held in app memory. If you opt in to Remember conversation, recent text prompts and replies are saved locally in UserDefaults, can persist across restarts, and may contain screen-derived information from replies. Screenshots are not saved. Stop, Clear conversation, changing provider endpoints, or disabling Remember conversation clears the saved history. |
+| Vision model checks | Test connection and Compare speed send synthetic digit images to your configured provider, never screenshots. Timing results are stored locally for up to 24 hours of recommendation use; provider charges or quotas may apply. |
 | Trusted Mode | Uses macOS device-owner authentication via LocalAuthentication. Vanta receives an authentication result, not your password or biometric data. Activation lasts up to 30 minutes and is not saved across launches. |
 
 Vanta includes no project telemetry or analytics integration. macOS, GitHub (when you use the repository), and configured model providers may have their own logging and retention practices. Their policies are separate.
@@ -18,7 +19,7 @@ The configured provider may retain, log, process, or route requests under its ow
 ## Control your data
 
 - Disable the microphone or eye independently, or use Stop to cancel work and turn both off.
-- Clear conversation history from the Vanta menu. This does not delete copies already processed by a model provider.
+- Clear conversation history from the Vanta menu, or turn off optional local history persistence. This does not delete copies already processed by a model provider.
 - Remove stored API keys via macOS Keychain Access when you no longer use them; revoke keys at the provider if compromised.
 - Review Screen Recording, Microphone, Speech Recognition and Accessibility permissions in macOS System Settings. Revoking OS permissions prevents further access but cannot undo prior actions.
 - Do not share unredacted logs, API keys, screenshots or identifying information in public GitHub issues.
