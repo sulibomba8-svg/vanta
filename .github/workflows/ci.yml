@@ -23,9 +23,6 @@ jobs:
           - target: Windows installer
             runner: windows-latest
             command: npm run dist:win
-          - target: Linux AppImage
-            runner: ubuntu-latest
-            command: npm run dist:linux
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,10 +31,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm test
       - run: ${{ matrix.command }}
-      - if: runner.os == 'Linux'
-        run: xvfb-run -a npm run smoke:packaged
-      - if: runner.os != 'Linux'
-        run: npm run smoke:packaged
+      - run: npm run smoke:packaged
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -45,7 +39,6 @@ jobs:
             dist/*.dmg
             dist/*.zip
             dist/*.exe
-            dist/*.AppImage
           if-no-files-found: error
 
   release:
