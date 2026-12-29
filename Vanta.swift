@@ -1145,7 +1145,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 }
                 model.removeAllItems()
                 model.addItems(withObjectValues: choices)
-                model.stringValue = choices.contains(selectedModel) ? selectedModel : (choices.first ?? selectedModel)
+                model.stringValue = selectedModel.isEmpty ? (choices.first ?? "") : selectedModel
                 settingStatus.stringValue = "Loaded \(choices.count) models. Choose one, then Save."
             } catch {
                 settingStatus.stringValue = error.localizedDescription
