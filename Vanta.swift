@@ -397,6 +397,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
     private let aboutStatus = NSTextField(wrappingLabelWithString: "")
+    private let updateStatus = NSTextField(wrappingLabelWithString: "Check GitHub for the latest Vanta release.")
+    private let downloadUpdateButton = NSButton()
     private let content = NSView()
     private let themePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let positionPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -434,6 +436,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var keyReadFailed = false
     private var configuredEndpoint = ModelConfig.defaultEndpoint
     private var configuredModel = ModelConfig.defaultModel
+    private var updateDownloadURL: URL?
+    private var updateCheckGeneration = 0
     private var statusItem: NSStatusItem?
     private var theme = VantaTheme.midnight
     private var islandPosition = 0
@@ -931,10 +935,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         generalStatus.maximumNumberOfLines = 4
         generalStatus.stringValue = "Grant only the macOS permissions you need."
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
-        let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "Unknown"
         aboutStatus.font = .systemFont(ofSize: 12)
         aboutStatus.maximumNumberOfLines = 1
-        aboutStatus.stringValue = "Vanta \(appVersion) · Build \(appBuild)"
+        aboutStatus.stringValue = "Vanta \(appVersion)"
         let general = settingsTab("General", views: [NSTextField(labelWithString: "About"), aboutStatus,
                     NSTextField(labelWithString: "Permissions"),
                     button("Screen permission", action: #selector(requestScreenPermission)),
@@ -944,9 +947,20 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     button("Clear conversation", action: #selector(clearConversation)),
                     button("Stop session", action: #selector(stopAll))], fullWidth: [generalStatus])
 
+        updateStatus.font = .systemFont(ofSize: 12)
+        updateStatus.maximumNumberOfLines = 4
+        downloadUpdateButton.title = "Download update"
+        downloadUpdateButton.bezelStyle = .rounded
+        downloadUpdateButton.target = self
+        downloadUpdateButton.action = #selector(downloadUpdate)
+        downloadUpdateButton.isEnabled = false
+        let updates = settingsTab("Updates", views: [NSTextField(labelWithString: "Vanta updates"),
+                    updateStatus, button("Check for updates", action: #selector(checkForUpdates)),
+                    downloadUpdateButton], fullWidth: [updateStatus])
+
         let tabs = NSTabView()
         tabs.translatesAutoresizingMaskIntoConstraints = false
-        tabs.addTabViewItem(models); tabs.addTabViewItem(appearance); tabs.addTabViewItem(general)
+        tabs.addTabViewItem(models); tabs.addTabViewItem(appearance); tabs.addTabViewItem(general); tabs.addTabViewItem(updates)
         let view = NSView()
         view.addSubview(tabs)
         settings.contentView = view
@@ -1349,6 +1363,86 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 settingStatus.stringValue = "Connection works. This model is verified for screen images."
             } catch { if endpoint.stringValue == testingEndpoint, model.stringValue == testingModel { settingStatus.stringValue = error.localizedDescription } }
         }
+    }
+
+    @objc private func checkForUpdates() {
+        updateCheckGeneration += 1
+        let token = updateCheckGeneration
+        updateDownloadURL = nil
+        downloadUpdateButton.isEnabled = false
+        downloadUpdateButton.title = "Download update"
+        updateStatus.stringValue = "Checking GitHub…"
+        Task {
+            do {
+                guard let endpoint = URL(string: "https://api.github.com/repos/sulibomba8-svg/vanta/releases/latest") else {
+                    throw VantaError(message: "The GitHub release address is invalid.")
+                }
+                var request = URLRequest(url: endpoint, timeoutInterval: 20)
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                request.setValue("Vanta macOS updater", forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard token == updateCheckGeneration else { return }
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let release = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      release["draft"] as? Bool != true,
+                      release["prerelease"] as? Bool != true,
+                      let tag = release["tag_name"] as? String else {
+                    throw VantaError(message: "Could not read the latest stable release from GitHub.")
+                }
+                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                guard version.range(of: #"^\d+(?:\.\d+){1,3}$"#, options: .regularExpression) != nil else {
+                    throw VantaError(message: "GitHub returned an unsupported version tag.")
+                }
+                let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+                guard Self.isVersion(version, newerThan: current) else {
+                    updateStatus.stringValue = "You’re up to date. Vanta \(current) is the latest version."
+                    return
+                }
+                let architecture: String
+                #if arch(arm64)
+                architecture = "arm64"
+                #else
+                architecture = "x86_64"
+                #endif
+                let expectedAsset = "Vanta-\(version)-\(architecture).zip"
+                let assets = release["assets"] as? [[String: Any]] ?? []
+                guard let asset = assets.first(where: { $0["name"] as? String == expectedAsset }),
+                      let downloadText = asset["browser_download_url"] as? String,
+                      let downloadURL = URL(string: downloadText), downloadURL.scheme == "https",
+                      downloadURL.host == "github.com",
+                      downloadURL.path.hasPrefix("/sulibomba8-svg/vanta/releases/download/") else {
+                    throw VantaError(message: "Vanta \(version) is published, but its \(architecture) download is not available yet.")
+                }
+                updateDownloadURL = downloadURL
+                updateStatus.stringValue = "Vanta \(version) is available for this Mac. Download the ZIP, open it, and replace Vanta in Applications."
+                downloadUpdateButton.title = "Download Vanta \(version)"
+                downloadUpdateButton.isEnabled = true
+            } catch {
+                guard token == updateCheckGeneration else { return }
+                updateStatus.stringValue = "Update check failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @objc private func downloadUpdate() {
+        guard let url = updateDownloadURL else { return }
+        guard NSWorkspace.shared.open(url) else {
+            updateStatus.stringValue = "Could not open the Vanta download. Try the GitHub Releases page."
+            return
+        }
+        updateStatus.stringValue = "The ZIP download opened in your browser. Open it and replace Vanta in Applications."
+    }
+
+    private static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
+        let candidateParts = candidate.split(separator: ".").compactMap { Int($0) }
+        let currentParts = current.split(separator: ".").compactMap { Int($0) }
+        guard !candidateParts.isEmpty, !currentParts.isEmpty else { return false }
+        for index in 0..<max(candidateParts.count, currentParts.count) {
+            let next = index < candidateParts.count ? candidateParts[index] : 0
+            let installed = index < currentParts.count ? currentParts[index] : 0
+            if next != installed { return next > installed }
+        }
+        return false
     }
 
     @objc private func requestScreenPermission() {
