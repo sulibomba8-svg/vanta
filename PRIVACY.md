@@ -5,7 +5,7 @@ Vanta is a local native macOS application. It does not require a Vanta account o
 | Data | Purpose and handling |
 | --- | --- |
 | API keys | Stored in macOS Keychain under the endpoint's own account entry. Sent as an authorization header only to the selected HTTPS endpoint. |
-| Provider, model and endpoint | Stored in macOS UserDefaults. |
+| Provider, model, endpoint and appearance preferences | Stored locally in macOS UserDefaults. |
 | Microphone | Used only when you enable voice input. Transcription uses the on-device macOS speech recognizer; availability varies by language. |
 | Screen | When the eye is enabled, Vanta samples the primary screen locally, excluding its own windows where supported. A recent image may be included in a request to the configured provider. Merely enabling the eye does not continuously upload screenshots. |
 | Prompts and replies | Sent to the configured provider; a limited conversation history is held in app memory and cleared by Stop, Clear conversation, or app exit. |

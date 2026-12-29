@@ -260,6 +260,58 @@ struct ScreenFrame {
     var dataURL: String { "data:image/jpeg;base64," + jpeg.base64EncodedString() }
 }
 
+struct ThemePalette {
+    let background: UInt32
+    let popup: UInt32
+    let text: UInt32
+    let secondary: UInt32
+    let highlight: UInt32
+    let dark: Bool
+
+    static func color(_ hex: UInt32) -> NSColor {
+        NSColor(calibratedRed: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ color: UInt32) -> Double {
+            let values = [Double((color >> 16) & 255), Double((color >> 8) & 255), Double(color & 255)]
+            let linear = values.map { value -> Double in
+                let c = value / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+}
+
+enum VantaTheme: String, CaseIterable {
+    case midnight = "Midnight (Original)"
+    case graphite = "Graphite"
+    case arctic = "Arctic"
+    case lavender = "Lavender"
+    case ocean = "Ocean"
+    case forest = "Forest"
+    case rose = "Rose"
+    case sand = "Sand"
+
+    var palette: ThemePalette {
+        switch self {
+        case .midnight: return ThemePalette(background: 0x202329, popup: 0x272C36, text: 0xFAFBFF, secondary: 0xB7C1CD, highlight: 0x57D6BF, dark: true)
+        case .graphite: return ThemePalette(background: 0x27272B, popup: 0x34343B, text: 0xF5F5F6, secondary: 0xC3C3CA, highlight: 0xD8B4FE, dark: true)
+        case .arctic: return ThemePalette(background: 0xF9FAFC, popup: 0xFFFFFF, text: 0x172033, secondary: 0x475569, highlight: 0x3156A3, dark: false)
+        case .lavender: return ThemePalette(background: 0xE8EAF7, popup: 0xF3F2FE, text: 0x23273D, secondary: 0x505676, highlight: 0x4959A6, dark: false)
+        case .ocean: return ThemePalette(background: 0x102B40, popup: 0x17374D, text: 0xF3FAFF, secondary: 0xA6CDD9, highlight: 0x6DD5FA, dark: true)
+        case .forest: return ThemePalette(background: 0x17362D, popup: 0x204438, text: 0xE5FFF3, secondary: 0xABCCC0, highlight: 0x7CE0AD, dark: true)
+        case .rose: return ThemePalette(background: 0xF8EAF0, popup: 0xFFF4F7, text: 0x472638, secondary: 0x795365, highlight: 0xA33C6D, dark: false)
+        case .sand: return ThemePalette(background: 0xF1E8D8, popup: 0xFAF3E6, text: 0x352C21, secondary: 0x665947, highlight: 0x95601F, dark: false)
+        }
+    }
+}
+
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -273,6 +325,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
     private let status = NSTextField(labelWithString: "Ready")
+    private let brand = NSTextField(labelWithString: "Vanta")
     private let dot = NSView()
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let prompt = NSTextField()
@@ -281,7 +334,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private let endpoint = NSTextField(), model = NSTextField(), secret = NSSecureTextField()
     private let provider = NSPopUpButton(frame: .zero, pullsDown: false)
     private let settingStatus = NSTextField(wrappingLabelWithString: "")
-    private let content = NSVisualEffectView()
+    private let content = NSView()
+    private let themePicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let positionPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sizePicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let durationPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let reduceMotionToggle = NSButton(checkboxWithTitle: "Reduce popup animation", target: nil, action: nil)
+    private let generalStatus = NSTextField(wrappingLabelWithString: "")
     private let expandedArea = NSView()
     private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     private let audio = AVAudioEngine()
@@ -313,9 +372,15 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var configuredEndpoint = ModelConfig.defaultEndpoint
     private var configuredModel = ModelConfig.defaultModel
     private var statusItem: NSStatusItem?
-    private let accent = NSColor(calibratedRed: 0.29, green: 0.36, blue: 0.65, alpha: 1)
-    private let ink = NSColor(calibratedRed: 0.15, green: 0.18, blue: 0.27, alpha: 1)
-    private let muted = NSColor(calibratedRed: 0.32, green: 0.35, blue: 0.47, alpha: 1)
+    private var theme = VantaTheme.midnight
+    private var islandPosition = 0
+    private var replySize: CGFloat = 13
+    private var popupDuration = 0
+    private var reducePopupMotion = false
+    private var accent: NSColor { ThemePalette.color(theme.palette.highlight) }
+    private var ink: NSColor { ThemePalette.color(theme.palette.text) }
+    private var muted: NSColor { ThemePalette.color(theme.palette.secondary) }
+    private var shouldReduceMotion: Bool { reducePopupMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private let toastPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 350, height: 64),
                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let toastText = NSTextField(wrappingLabelWithString: "")
@@ -345,6 +410,31 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
               toast.maxY < panel.frame.minY, toastText.frame.width > 250 else {
             throw VantaError(message: "Floating reply layout failed.")
         }
+        for candidate in VantaTheme.allCases {
+            theme = candidate; applyAppearance()
+            guard content.layer?.backgroundColor == ThemePalette.color(candidate.palette.background).cgColor,
+                  toastPanel.contentView?.layer?.backgroundColor == ThemePalette.color(candidate.palette.popup).cgColor else {
+                throw VantaError(message: "Theme rendering failed: \(candidate.rawValue)")
+            }
+        }
+        theme = .midnight; applyAppearance()
+        guard let tabs = settings.contentView?.subviews.compactMap({ $0 as? NSTabView }).first, tabs.numberOfTabViewItems == 3 else {
+            throw VantaError(message: "Settings tabs missing.")
+        }
+        tabs.selectTabViewItem(at: 1)
+        settings.contentView?.layoutSubtreeIfNeeded()
+        guard themePicker.frame.width > 220, durationPicker.frame.width > 220 else {
+            throw VantaError(message: "Appearance settings layout failed.")
+        }
+        tabs.selectTabViewItem(at: 0)
+        settings.contentView?.layoutSubtreeIfNeeded()
+        guard secret.frame.width > 220, provider.frame.width > 220 else {
+            throw VantaError(message: "Model settings layout failed.")
+        }
+        guard themePicker.numberOfItems == 8, positionPicker.numberOfItems == 3,
+              sizePicker.numberOfItems == 3, durationPicker.numberOfItems == 4 else {
+            throw VantaError(message: "Appearance preferences missing.")
+        }
         guard AppLauncher.resolve("Notes") != nil else { throw VantaError(message: "Native app discovery failed.") }
         print("Island and popup layout test passed; Notes resolved.")
     }
@@ -358,9 +448,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             editingAccount = try KeyStore.account(configuredEndpoint)
         } catch { keyReadFailed = true }
         editingEndpoint = configuredEndpoint; editingKey = savedKey
+        loadAppearance()
         buildIsland()
         buildSettings()
         buildToast()
+        applyAppearance()
         setupMenu()
         placeIsland()
         panel.orderFrontRegardless()
@@ -416,16 +508,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         panel.becomesKeyOnlyIfNeeded = true
         panel.title = "Vanta"
         panel.delegate = self
-        content.material = .popover
-        content.blendingMode = .behindWindow
-        content.state = .active
-        content.appearance = NSAppearance(named: .aqua)
+        content.appearance = NSAppearance(named: theme.palette.dark ? .darkAqua : .aqua)
         content.wantsLayer = true
         content.layer?.cornerRadius = 24
-        content.layer?.backgroundColor = NSColor(calibratedRed: 0.88, green: 0.90, blue: 0.97, alpha: 0.92).cgColor
+        content.layer?.backgroundColor = ThemePalette.color(theme.palette.background).cgColor
         content.layer?.masksToBounds = true
         content.layer?.borderWidth = 0.8
-        content.layer?.borderColor = NSColor.white.withAlphaComponent(0.65).cgColor
+        content.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
         panel.contentView = content
 
         let header = NSView()
@@ -440,13 +529,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 4
         dot.layer?.backgroundColor = accent.cgColor
-        let name = NSTextField(labelWithString: "Vanta")
-        name.font = .systemFont(ofSize: 13, weight: .semibold)
-        name.textColor = ink
+        brand.font = .systemFont(ofSize: 13, weight: .semibold)
+        brand.textColor = ink
         status.font = .systemFont(ofSize: 11, weight: .medium)
         status.textColor = muted
         status.lineBreakMode = .byTruncatingTail
-        let labels = NSStackView(views: [name, status])
+        let labels = NSStackView(views: [brand, status])
         labels.orientation = .vertical
         labels.alignment = .leading
         labels.spacing = 1
@@ -487,7 +575,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         reply.isEditable = false
         reply.isSelectable = true
         reply.drawsBackground = false
-        reply.font = .systemFont(ofSize: 13)
+        reply.font = .systemFont(ofSize: replySize)
         reply.textColor = ink
         reply.isVerticallyResizable = true
         reply.isHorizontallyResizable = false
@@ -546,12 +634,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         toastPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let view = NSView()
         view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.94, blue: 0.99, alpha: 0.98).cgColor
+        view.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).cgColor
         view.layer?.cornerRadius = 14
         view.layer?.borderWidth = 0.6
-        view.layer?.borderColor = NSColor.white.cgColor
+        view.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
         view.layer?.masksToBounds = true
-        toastText.font = .systemFont(ofSize: 13, weight: .medium)
+        toastText.font = .systemFont(ofSize: replySize, weight: .medium)
         toastText.textColor = ink
         toastText.maximumNumberOfLines = 5
         toastText.lineBreakMode = .byTruncatingTail
@@ -579,9 +667,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         toastText.stringValue = compact + (clean.count > compact.count ? "…" : "")
         let measured = (toastText.stringValue as NSString).boundingRect(with: NSSize(width: 322, height: 1000),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: toastText.font ?? NSFont.systemFont(ofSize: 13)])
-        let height = min(110, max(44, ceil(measured.height) + 22))
+        let height = min(136, max(44, ceil(measured.height) + 22))
         let end = toastFrame(height: height)
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = shouldReduceMotion
         toastPanel.setFrame(reduceMotion ? end : end.offsetBy(dx: 0, dy: 7), display: true)
         toastPanel.alphaValue = reduceMotion ? 1 : 0
         toastPanel.orderFrontRegardless()
@@ -593,7 +681,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             }
         }
         let token = toastGeneration
-        let seconds = min(12.0, max(4.5, Double(clean.count) / 21.0 + 2.0))
+        let seconds = popupDuration > 0 ? Double(popupDuration) : min(12.0, max(4.5, Double(clean.count) / 21.0 + 2.0))
         toastTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled, token == toastGeneration else { return }
@@ -605,7 +693,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         toastGeneration += 1
         toastTask?.cancel(); toastTask = nil
         guard toastPanel.isVisible else { return }
-        if immediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if immediate || shouldReduceMotion {
             toastPanel.orderOut(nil)
             return
         }
@@ -629,6 +717,101 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
     }
 
+    private func loadAppearance() {
+        let defaults = UserDefaults.standard
+        theme = VantaTheme(rawValue: defaults.string(forKey: "appearanceTheme") ?? "") ?? .midnight
+        islandPosition = min(2, max(0, defaults.integer(forKey: "islandPosition")))
+        let size = defaults.integer(forKey: "replyTextSize")
+        replySize = [12, 13, 16].contains(size) ? CGFloat(size) : 13
+        let duration = defaults.integer(forKey: "popupDuration")
+        popupDuration = [0, 4, 8, 12].contains(duration) ? duration : 0
+        reducePopupMotion = defaults.bool(forKey: "reducePopupMotion")
+    }
+
+    private func applyAppearance() {
+        content.appearance = NSAppearance(named: theme.palette.dark ? .darkAqua : .aqua)
+        content.layer?.backgroundColor = ThemePalette.color(theme.palette.background).cgColor
+        content.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
+        brand.textColor = ink
+        status.textColor = muted
+        detail.textColor = muted
+        reply.textColor = ink
+        reply.font = .systemFont(ofSize: replySize)
+        prompt.textColor = ink
+        dot.layer?.backgroundColor = (busy || recording ? accent : muted.withAlphaComponent(0.55)).cgColor
+        toastPanel.contentView?.appearance = NSAppearance(named: theme.palette.dark ? .darkAqua : .aqua)
+        toastPanel.contentView?.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).cgColor
+        toastPanel.contentView?.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
+        toastText.textColor = ink
+        toastText.font = .systemFont(ofSize: replySize, weight: .medium)
+        stopButton.contentTintColor = ink
+        expandButton.contentTintColor = ink
+        sendButton.contentTintColor = accent
+        refreshControls()
+    }
+
+    private func updateAppearanceControls() {
+        themePicker.selectItem(withTitle: theme.rawValue)
+        positionPicker.selectItem(at: islandPosition)
+        sizePicker.selectItem(at: [12, 13, 16].firstIndex(of: Int(replySize)) ?? 1)
+        durationPicker.selectItem(at: [0, 4, 8, 12].firstIndex(of: popupDuration) ?? 0)
+        reduceMotionToggle.state = reducePopupMotion ? .on : .off
+    }
+
+    @objc private func appearanceChanged() {
+        let oldPosition = islandPosition
+        theme = VantaTheme(rawValue: themePicker.titleOfSelectedItem ?? "") ?? .midnight
+        islandPosition = max(0, min(2, positionPicker.indexOfSelectedItem))
+        replySize = CGFloat([12, 13, 16][max(0, min(2, sizePicker.indexOfSelectedItem))])
+        popupDuration = [0, 4, 8, 12][max(0, min(3, durationPicker.indexOfSelectedItem))]
+        reducePopupMotion = reduceMotionToggle.state == .on
+        saveAppearance()
+        applyAppearance()
+        if oldPosition != islandPosition { placeIsland() }
+    }
+
+    private func saveAppearance() {
+        let defaults = UserDefaults.standard
+        defaults.set(theme.rawValue, forKey: "appearanceTheme")
+        defaults.set(islandPosition, forKey: "islandPosition")
+        defaults.set(Int(replySize), forKey: "replyTextSize")
+        defaults.set(popupDuration, forKey: "popupDuration")
+        defaults.set(reducePopupMotion, forKey: "reducePopupMotion")
+    }
+
+    @objc private func resetAppearance() {
+        theme = .midnight; islandPosition = 0; replySize = 13; popupDuration = 0; reducePopupMotion = false
+        updateAppearanceControls()
+        saveAppearance()
+        applyAppearance()
+        placeIsland()
+    }
+
+    @objc private func previewReply() {
+        showToast("Vanta • This is how your replies will appear.")
+    }
+
+    private func settingsTab(_ label: String, views: [NSView], fullWidth: [NSView]) -> NSTabViewItem {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.spacing = 8
+        stack.alignment = .leading
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let view = NSView()
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14)
+        ])
+        for v in fullWidth { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        let item = NSTabViewItem(identifier: label)
+        item.label = label
+        item.view = view
+        return item
+    }
+
     private func buildSettings() {
         settings.title = "Vanta Settings"
         settings.isReleasedWhenClosed = false
@@ -644,40 +827,63 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         secret.stringValue = savedKey
         secret.delegate = self
         endpoint.delegate = self; model.delegate = self
-        let permissions = NSStackView(views: [button("Screen permission", action: #selector(requestScreenPermission)),
-                                               button("Input permission", action: #selector(requestInputPermission))])
-        permissions.orientation = .vertical
-        permissions.alignment = .leading
-        let controls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
+        let modelControls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
         settingStatus.font = .systemFont(ofSize: 12)
         settingStatus.maximumNumberOfLines = 3
-        let stack = NSStackView(views: [NSTextField(labelWithString: "Model provider"), provider,
-                                      NSTextField(labelWithString: "API endpoint"), endpoint,
-                                      NSTextField(labelWithString: "Vision model"), model,
-                                      NSTextField(labelWithString: "API key — stored in Keychain"), secret,
-                                      controls, permissions, settingStatus])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.alignment = .leading
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let view = NSView()
-        view.addSubview(stack)
-        settings.contentView = view
-        settings.setContentSize(NSSize(width: 465, height: 405))
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14)
-        ])
-        for v in [provider, endpoint, model, secret, settingStatus] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
+        let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
+                    NSTextField(labelWithString: "API endpoint"), endpoint,
+                    NSTextField(labelWithString: "Vision model"), model,
+                    NSTextField(labelWithString: "API key — stored in Keychain"), secret,
+                    modelControls, settingStatus], fullWidth: [provider, endpoint, model, secret, settingStatus])
+
+        themePicker.addItems(withTitles: VantaTheme.allCases.map(\.rawValue))
+        positionPicker.addItems(withTitles: ["Top center", "Top left", "Top right"])
+        sizePicker.addItems(withTitles: ["Small", "Standard", "Large"])
+        durationPicker.addItems(withTitles: ["Adaptive", "4 seconds", "8 seconds", "12 seconds"])
+        for picker in [themePicker, positionPicker, sizePicker, durationPicker] {
+            picker.target = self; picker.action = #selector(appearanceChanged)
+        }
+        reduceMotionToggle.target = self; reduceMotionToggle.action = #selector(appearanceChanged)
+        updateAppearanceControls()
+        let appearanceControls = NSStackView(views: [button("Preview reply", action: #selector(previewReply)),
+                                                     button("Restore defaults", action: #selector(resetAppearance))])
+        let appearance = settingsTab("Appearance", views: [NSTextField(labelWithString: "Theme"), themePicker,
+                    NSTextField(labelWithString: "Island position"), positionPicker,
+                    NSTextField(labelWithString: "Reply text size"), sizePicker,
+                    NSTextField(labelWithString: "Reply display duration"), durationPicker,
+                    reduceMotionToggle, appearanceControls], fullWidth: [themePicker, positionPicker, sizePicker, durationPicker])
+
+        generalStatus.font = .systemFont(ofSize: 12)
+        generalStatus.maximumNumberOfLines = 4
+        generalStatus.stringValue = "Grant only the macOS permissions you need."
+        let general = settingsTab("General", views: [NSTextField(labelWithString: "Permissions"),
+                    button("Screen permission", action: #selector(requestScreenPermission)),
+                    button("Input permission", action: #selector(requestInputPermission)), generalStatus,
+                    NSTextField(labelWithString: "Session"),
+                    button("Clear conversation", action: #selector(clearConversation)),
+                    button("Stop session", action: #selector(stopAll))], fullWidth: [generalStatus])
+
+        let tabs = NSTabView()
+        tabs.translatesAutoresizingMaskIntoConstraints = false
+        tabs.addTabViewItem(models); tabs.addTabViewItem(appearance); tabs.addTabViewItem(general)
+        let view = NSView()
+        view.addSubview(tabs)
+        settings.contentView = view
+        settings.setContentSize(NSSize(width: 465, height: 430))
+        NSLayoutConstraint.activate([
+            tabs.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            tabs.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            tabs.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            tabs.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10)
+        ])
     }
 
     private func placeIsland() {
         let bounds = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
         let size = NSSize(width: 350, height: expanded ? 292 : 48)
-        panel.setFrame(NSRect(x: bounds.midX - size.width / 2, y: bounds.maxY - size.height - 8,
+        let x = islandPosition == 1 ? bounds.minX + 10 : islandPosition == 2 ? bounds.maxX - size.width - 10 : bounds.midX - size.width / 2
+        panel.setFrame(NSRect(x: x, y: bounds.maxY - size.height - 8,
                               width: size.width, height: size.height), display: true)
     }
 
@@ -714,7 +920,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         icon(screen, symbol: screenOn ? "eye.fill" : "eye.slash", label: screenOn ? "Disable screen context" : "Enable screen context", action: #selector(toggleScreen))
         screen.contentTintColor = screenOn ? accent : muted
         icon(trustButton, symbol: trustedMode ? "checkmark.shield.fill" : "shield", label: trustedMode ? "Disable Trusted Mode" : "Enable Trusted Mode", action: #selector(toggleTrustedMode))
-        trustButton.contentTintColor = trustedMode ? NSColor.systemGreen : muted
+        trustButton.contentTintColor = trustedMode ? accent : muted
         trustButton.isEnabled = trustedMode || (!busy && pending == nil && trustContext == nil)
         trustMenuItem?.state = trustedMode ? .on : .off
         trustMenuItem?.isEnabled = trustButton.isEnabled
@@ -993,13 +1199,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func requestScreenPermission() {
-        if CGPreflightScreenCaptureAccess() { settingStatus.stringValue = "Screen recording allowed." }
-        else { _ = CGRequestScreenCaptureAccess(); settingStatus.stringValue = "Enable Screen Recording in System Settings, then reopen Vanta." }
+        if CGPreflightScreenCaptureAccess() { generalStatus.stringValue = "Screen recording allowed." }
+        else { _ = CGRequestScreenCaptureAccess(); generalStatus.stringValue = "Enable Screen Recording in System Settings, then reopen Vanta." }
     }
 
     @objc private func requestInputPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        settingStatus.stringValue = AXIsProcessTrustedWithOptions(options) ? "Accessibility allowed." : "Enable Vanta in Accessibility settings."
+        generalStatus.stringValue = AXIsProcessTrustedWithOptions(options) ? "Accessibility allowed." : "Enable Vanta in Accessibility settings."
     }
 
     @objc private func toggleScreen() {
@@ -1532,6 +1738,17 @@ struct Entry {
                 let routerScope = try KeyStore.account("https://openrouter.ai/api/v1")
                 guard nvidiaScope == "api@" + ModelConfig.defaultEndpoint, routerScope != nvidiaScope,
                       routerScope == (try KeyStore.account("https://openrouter.ai/api/v1/")) else { throw VantaError(message: "Provider credential isolation failed.") }
+                guard VantaTheme.allCases.count == 8,
+                      Set(VantaTheme.allCases.map(\.rawValue)).count == 8 else { throw VantaError(message: "Theme list failed.") }
+                for theme in VantaTheme.allCases {
+                    let p = theme.palette
+                    guard ThemePalette.contrast(p.text, p.background) >= 4.5,
+                          ThemePalette.contrast(p.text, p.popup) >= 4.5,
+                          ThemePalette.contrast(p.secondary, p.background) >= 4.5,
+                          ThemePalette.contrast(p.highlight, p.background) >= 3 else {
+                        throw VantaError(message: "Theme contrast failed: \(theme.rawValue)")
+                    }
+                }
                 print("Vanta self-test passed.")
                 exit(0)
             } catch { fputs("Self-test failure: \(error)\n", stderr); exit(1) }
