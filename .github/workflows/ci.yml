@@ -65,7 +65,8 @@ jobs:
           if [[ -f "RELEASE-$version.md" ]]; then
             notes=(--notes-file "RELEASE-$version.md")
           else
-            notes=(--generate-notes)
+            echo "Build only. Waiting for RELEASE-$version.md before publishing."
+            exit 0
           fi
           latest_flag="--latest"
           current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"

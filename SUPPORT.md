@@ -38,3 +38,7 @@ For community support, there are no guaranteed response times. See [TERMS.md](TE
 ## In-app updates (1.7+)
 
 Open Settings → Updates → Check for updates, then Install and restart if a newer stable release is offered. The first migration from 1.6 or earlier still requires manually installing the latest release. Place Vanta in a writable Applications folder; macOS may ask for App Management permission. If checking the official ZIP checksum or code signature fails, no update is installed. The updater keeps your old app if restart fails; if startup cannot be confirmed while the new app remains running, the backup is retained in a hidden sibling .vanta-update directory. No admin elevation or security bypass is attempted. Unavailable or damaged downloads can still be installed manually from GitHub after verification.
+
+## Testing 2.0 from main
+
+See [the test guide](TESTING-2.0.md). In 2.0, screen diagnostics moved to Vision, model selection to Intelligence and updates to About & updates. Performance shows the session timeline. If an action says “Effect unverified”, inspect the target before repeating it. Pause and resume cannot undo input already sent.

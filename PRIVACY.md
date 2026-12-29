@@ -31,3 +31,7 @@ The configured provider may retain, log, process, or route requests under its ow
 This notice describes the application as implemented; it is not a promise of any third-party service's privacy practices.
 
 In-app update checks contact GitHub's public release API; installation downloads the selected architecture ZIP from GitHub's release asset service. These requests do not contain the model API key, screen data, memory, or prompts.
+
+## 2.0 testing changes
+
+Hands-free recognition can remain active during planning and input. Verification can inspect focused fields locally. Subsequent model requests can include focused control roles, recent action evidence and fresh screen context. Project labels scope explicit preferences only. Conversation history can span projects. Optional local activity tracks up to 20 app transitions. The session timeline is held in memory. The independent Agent question sends text to your provider without desktop tools, screen images or conversation history. Optional Fast routing uses measurements on the same endpoint. Retries and independent questions may use provider quota.
