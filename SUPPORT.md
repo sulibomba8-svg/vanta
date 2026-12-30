@@ -28,7 +28,7 @@ For community support, there are no guaranteed response times. See [TERMS.md](TE
 - The eye remembers your intent across launches while macOS continues to grant global access. If a picker grant expires, select the display again. Stop switches both off. Ad-hoc builds may still need permissions renewed after updates.
 - Use either direct gear icon to open Settings. Fast uses a smaller image without OCR; Balanced and Deep can retain more detail.
 - Exact-name open and quit commands do not require an API key or screen access; quit requests are graceful, never forced.
-- Type another request or speak during model planning to queue up to five follow-ups. Cancel current and Clear queue are separate controls. Desktop actions stay sequential.
+- In 2.1 a new command replaces the foreground task. Use “Meanwhile, what is …” for an independent text question or enter one in Agent.
 - Enable launch at login in General if desired.
 - Click-to-talk begins listening on the first click and sends the captured phrase on the next click (or recognizer final result).
 - If the screen target changes, refocus the intended application window and ask again. A visible screen change does not prove an action succeeded.
@@ -42,3 +42,7 @@ Open Settings → About & updates → Check for updates, then Install and restar
 ## Vanta 2.0
 
 See [the test guide](TESTING-2.0.md). In 2.0, screen diagnostics moved to Vision, model selection to Intelligence and updates to About & updates. Performance shows the session timeline. If an action says “Effect unverified”, inspect the target before repeating it. Pause and resume cannot undo input already sent.
+
+## Vanta 2.1
+
+Use Voice → Pause before sending to choose Quick, Natural or Deliberate. If speech is cut short, choose Deliberate or push to talk. The dot reflects input level, including background noise. If audio drops out, repeat the full command after recovery. Check [2.1 tests and limits](TESTING-2.1.md).

@@ -288,7 +288,7 @@ enum AppLauncher {
         return match
     }
 
-    @MainActor static func resolve(_ name: String) -> URL? {
+    static func resolve(_ name: String) -> URL? {
         let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty, normalized.count <= 100,
               !normalized.contains("/"), !normalized.contains("\\"), !normalized.contains(":"), !normalized.contains(";") else { return nil }
@@ -309,6 +309,7 @@ enum AppLauncher {
             guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey],
                                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in enumerator {
+                if Task.isCancelled { return nil }
                 if enumerator.level > 2 { enumerator.skipDescendants(); continue }
                 guard url.pathExtension.caseInsensitiveCompare("app") == .orderedSame else { continue }
                 enumerator.skipDescendants()
@@ -334,6 +335,13 @@ enum AppLauncher {
         if unique.count == 1 { return unique[0] }
         // Multiple matching bundles are ambiguous; do not launch the wrong one.
         return nil
+    }
+
+    static func lookup(_ name:String) async throws -> URL? {
+        let worker = Task.detached(priority:.userInitiated) { resolve(name) }
+        let value = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        return value
     }
 
     @MainActor static func launch(_ url: URL) async throws -> String {
@@ -532,12 +540,6 @@ enum VoiceInterruption {
     }
 }
 
-struct QueuedRequest {
-    let text: String
-    let spoken: Bool
-    let screenAllowed: Bool
-}
-
 struct ScreenTarget: Equatable {
     let pid: pid_t?
     let displayID: CGDirectDisplayID
@@ -675,14 +677,23 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private var screenWanted = false, handsFreeWanted = false
     private var waitingForScreenSettings = false, waitingForVoiceSettings = false
     private let launchAtLoginToggle = NSButton(checkboxWithTitle: "Launch Vanta at login", target: nil, action: nil)
-    private var queuedRequests: [QueuedRequest] = []
+    private var clock = TaskClock()
+    private var gate = VoiceGate()
+    private var lastVoiceCommit: (String,TimeInterval)?
+    private var lastAudioTime: TimeInterval = 0
+    private var micWatch: Task<Void,Never>?
+    private var audioActive = false
+    private var recognizedTime: TimeInterval?
+    private var firstEffect = false
+    private func phase(_ value: ExecutionPhase) {
+        if let event = clock.move(value) { agent.log(event) }
+        stateLabel.stringValue = value.rawValue.capitalized
+    }
     private var requestScreenAllowed = false
-    private var queuedTaskNeedsReview = false
+    private var requiresReview = false
     private var acceptingVoiceDuringPlan = false
-    private let queueLabel = NSTextField(labelWithString: "")
+    private let stateLabel = NSTextField(labelWithString: "")
     private let cancelTaskButton = NSButton()
-    private let clearQueueButton = NSButton()
-    private var queueDrain: Task<Void, Never>?
     private var voices: [AVSpeechSynthesisVoice] = []
     private var voiceID = "", speechRateIndex = 1
     private let synthesizer = AVSpeechSynthesizer()
@@ -851,7 +862,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         for candidate in VantaTheme.allCases {
             theme = candidate; applyAppearance()
             guard content.layer?.backgroundColor == ThemePalette.color(candidate.palette.background).cgColor,
-                  toastPanel.contentView?.layer?.backgroundColor == ThemePalette.color(candidate.palette.popup).cgColor else {
+                  toastPanel.contentView?.layer?.backgroundColor == ThemePalette.color(candidate.palette.popup).withAlphaComponent(0.96).cgColor else {
                 throw VantaError(message: "Theme rendering failed: \(candidate.rawValue)")
             }
         }
@@ -892,14 +903,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let old = generation
         submit("wait",spoken:false)
         guard !busy, agent.paused != nil, generation != old else { throw VantaError(message:"Pause did not invalidate generation") }
-        submit("queued follow-up",spoken:false)
-        guard queuedRequests.count == 1, agent.paused != nil else { throw VantaError(message:"Queue advanced during pause") }
         submit("stop",spoken:false)
-        guard agent.paused == nil, queuedRequests.isEmpty, !busy else { throw VantaError(message:"Stop failed") }
+        guard agent.paused == nil, !busy else { throw VantaError(message:"Stop failed") }
         guard AppLauncher.resolve("Notes") != nil else { throw VantaError(message: "Native app discovery failed.") }
         guard menuLogo().isTemplate, menuLogo().size.width == 18, settingsButton.action == #selector(toggleSettings),
-              cancelTaskButton.title == "Cancel task", clearQueueButton.title == "Clear queue" else {
-            throw VantaError(message: "Menu logo or queue controls missing.")
+              cancelTaskButton.title == "Cancel task" else {
+            throw VantaError(message: "Menu logo or task controls missing.")
         }
         print("Island and popup layout test passed; Notes resolved.")
     }
@@ -1029,7 +1038,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let menu = NSMenu()
         for (title, selector) in [("Show Vanta", #selector(showIsland)), ("Compose (⌃⌥V)", #selector(focusComposer)), ("Settings…", #selector(openSettings)),
                                   ("Trusted Mode", #selector(toggleTrustedMode)), ("Clear conversation", #selector(clearConversation)),
-                                  ("Cancel current task", #selector(cancelCurrentTask)), ("Clear queued requests", #selector(clearQueue)), ("Stop session (⌃⌥Esc)", #selector(stopAll)), ("Quit Vanta", #selector(quit))] {
+                                  ("Cancel current task", #selector(cancelCurrentTask)), ("Stop session (⌃⌥Esc)", #selector(stopAll)), ("Quit Vanta", #selector(quit))] {
             let entry = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             entry.target = self
             menu.addItem(entry)
@@ -1184,23 +1193,21 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         contextLabel.font = .systemFont(ofSize: 10)
         contextLabel.textColor = muted
         contextLabel.maximumNumberOfLines = 2
-        queueLabel.font = .systemFont(ofSize: 11)
-        queueLabel.textColor = muted
-        queueLabel.lineBreakMode = .byTruncatingTail
-        queueLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        stateLabel.font = .systemFont(ofSize: 11)
+        stateLabel.textColor = muted
+        stateLabel.lineBreakMode = .byTruncatingTail
+        stateLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancelTaskButton.title = "Cancel task"; cancelTaskButton.bezelStyle = .rounded
         cancelTaskButton.target = self; cancelTaskButton.action = #selector(cancelCurrentTask)
-        clearQueueButton.title = "Clear queue"; clearQueueButton.bezelStyle = .rounded
-        clearQueueButton.target = self; clearQueueButton.action = #selector(clearQueue)
         pauseButton.title = "Pause"; pauseButton.target = self; pauseButton.action = #selector(togglePause)
         pauseButton.bezelStyle = .rounded
-        queueLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        let queueRow = NSStackView(views: [queueLabel, pauseButton, cancelTaskButton, clearQueueButton])
+        stateLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        let taskRow = NSStackView(views: [stateLabel, pauseButton, cancelTaskButton])
         progressLine.font = .monospacedSystemFont(ofSize:11,weight:.medium)
         progressLine.lineBreakMode = .byTruncatingTail
         progressLine.textColor = accent
-        queueRow.spacing = 6
-        let stack = NSStackView(views: [sep, progressLine, contextLabel, detail, scroll, actions, queueRow, entry])
+        taskRow.spacing = 6
+        let stack = NSStackView(views: [sep, progressLine, contextLabel, detail, scroll, actions, taskRow, entry])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -1212,7 +1219,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             stack.trailingAnchor.constraint(equalTo: expandedArea.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: expandedArea.bottomAnchor)
         ])
-        for v in [sep, progressLine, contextLabel, detail, scroll, actions, queueRow, entry] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in [sep, progressLine, contextLabel, detail, scroll, actions, taskRow, entry] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         expandedArea.isHidden = true
         refreshControls()
@@ -1229,7 +1236,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         toastPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let view = NSView()
         view.wantsLayer = true
-        view.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).cgColor
+        view.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).withAlphaComponent(0.96).cgColor
         view.layer?.cornerRadius = 14
         view.layer?.borderWidth = 0.6
         view.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
@@ -1254,11 +1261,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
         let width: CGFloat = min(370, bounds.width)
         let x = min(max(bounds.minX, island.midX - width / 2), bounds.maxX - width)
-        return NSRect(x: x, y: island.minY - height - 24, width: width, height: height)
+        return NSRect(x: x, y: island.minY - height - 9, width: width, height: height)
     }
 
     private func showToast(_ text: String) {
-        hideToast(immediate: true)
+        let updating = toastPanel.isVisible && toastPanel.alphaValue > 0
+        toastGeneration += 1
+        toastTask?.cancel(); toastTask = nil
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         let compact = String(clean.prefix(430))
@@ -1267,13 +1276,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: toastText.font ?? NSFont.systemFont(ofSize: 13)])
         let height = min(158, max(44, ceil(measured.height) + 22))
         let end = toastFrame(height: height)
-        let reduceMotion = shouldReduceMotion
-        toastPanel.setFrame(reduceMotion ? end : end.offsetBy(dx: 0, dy: 7), display: true)
+        let reduceMotion = shouldReduceMotion || updating
+        toastPanel.setFrame(reduceMotion ? end : end.offsetBy(dx: 0, dy: -4), display: true)
         toastPanel.alphaValue = reduceMotion ? 1 : 0
         toastPanel.orderFrontRegardless()
         if !reduceMotion {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.22
+                context.duration = 0.13
                 toastPanel.animator().alphaValue = 1
                 toastPanel.animator().setFrame(end, display: true)
             }
@@ -1296,9 +1305,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             return
         }
         let token = toastGeneration
-        let target = toastPanel.frame.offsetBy(dx: 0, dy: 6)
+        let target = toastPanel.frame.offsetBy(dx: 0, dy: 3)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.24
+            context.duration = 0.14
             toastPanel.animator().alphaValue = 0
             toastPanel.animator().setFrame(target, display: true)
         } completionHandler: { [weak self] in
@@ -1342,7 +1351,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         prompt.textColor = ink
         dot.layer?.backgroundColor = (busy || recording ? accent : muted.withAlphaComponent(0.55)).cgColor
         toastPanel.contentView?.appearance = NSAppearance(named: theme.palette.dark ? .darkAqua : .aqua)
-        toastPanel.contentView?.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).cgColor
+        toastPanel.contentView?.layer?.backgroundColor = ThemePalette.color(theme.palette.popup).withAlphaComponent(0.96).cgColor
         toastPanel.contentView?.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
         toastText.textColor = ink
         toastText.font = .systemFont(ofSize: replySize, weight: .medium)
@@ -1385,7 +1394,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             speechVoicePicker.addItems(withTitles: voices.map { "\($0.name) · \($0.language)" })
             if let index = voices.firstIndex(where: { $0.identifier == voiceID }) { speechVoicePicker.selectItem(at: index + 1) }
         }
-        if index == 8 { sampleResources() }
+        if index == 8 { sampleResources(); renderTimeline(force:true) }
         if settingsTabs.tabViewItems.indices.contains(index) { settingsTabs.selectTabViewItem(at: index); styleSettings() }
     }
 
@@ -1565,9 +1574,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         backgroundAnswer.isSelectable = true
         let agentPage = settingsTab("Agent",views:[proactive,
             NSTextField(labelWithString:"Pause and resume from the expanded island."),
-            NSTextField(labelWithString:"Say “actually, …” to replace the task and queue."),
+            NSTextField(labelWithString:"New commands replace the task. Ask “Meanwhile, what …” in parallel."),
             button("Cancel current task",action:#selector(cancelCurrentTask)),
-            button("Clear queued requests",action:#selector(clearQueue)),
             button("Stop session",action:#selector(stopAll)),
             NSTextField(labelWithString:"Parallel question · text only, no actions or screen"),
             backgroundInput, NSStackView(views:[backgroundStart,backgroundStop]),backgroundAnswer],fullWidth:[backgroundInput,backgroundAnswer])
@@ -1692,8 +1700,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         agent.log(value)
         renderTimeline()
     }
-    private func renderTimeline() {
-        timeline.stringValue = ([agent.summary] + agent.events.suffix(12)).joined(separator:"\n")
+    private func renderTimeline(force:Bool = false) {
+        if force || settings.isVisible || agent.events.isEmpty {
+            timeline.stringValue = ([agent.summary] + agent.events.suffix(12)).joined(separator:"\n")
+        }
         progressLine.stringValue = agent.paused != nil ? "Paused" : (agent.events.last ?? "Ready")
         progressLine.toolTip = agent.current?.goal ?? agent.paused?.goal
     }
@@ -1706,7 +1716,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         if let checkpoint = agent.paused {
             guard !busy, pending == nil else { return }
             if checkpoint.vision && !screenOn { showToast("Restore screen access before resuming."); return }
-            beginRequest(checkpoint.goal, spoken:false, screenAllowed:checkpoint.vision, queued:true, restoring:checkpoint)
+            beginRequest(checkpoint.goal, spoken:false, screenAllowed:checkpoint.vision, replacement:true, restoring:checkpoint)
         } else if busy || pending != nil {
             agent.suspend(step:steps)
             cancelWork(preservePause:true)
@@ -1733,7 +1743,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
     @objc private func showActivity() {
         guard pending == nil else { return }
-        let goals = [agent.current?.goal, agent.paused?.goal].compactMap { $0 } + queuedRequests.map(\.text)
+        let goals = [agent.current?.goal, agent.paused?.goal].compactMap { $0 }
         showReply(([agent.summary] + goals + agent.events + eventHistory).joined(separator: "\n"))
     }
     @objc private func memoryPreferenceChanged() {
@@ -1764,7 +1774,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 guard id == backgroundID else { return }
                 backgroundAnswer.stringValue = String(answer.prefix(5000))
                 recordActivity("Background reply received")
-            } catch { if id == backgroundID { backgroundAnswer.stringValue = error.localizedDescription } }
+                if !streamingPreview { showToast("Parallel · " + String(answer.prefix(300))) }
+            } catch { if id == backgroundID { backgroundAnswer.stringValue = error.localizedDescription; showToast("Parallel question failed · " + error.localizedDescription) } }
         }
         refreshControls()
     }
@@ -1776,7 +1787,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
     @objc private func useProject() {
         let name = project.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !busy, pending == nil, agent.paused == nil, queuedRequests.isEmpty else { memoryStatus.stringValue = "Finish or cancel tasks before switching project."; return }
+        guard !busy, pending == nil, agent.paused == nil else { memoryStatus.stringValue = "Finish or cancel tasks before switching project."; return }
         guard name.isEmpty || (LocalMemory.valid(name) && name.count <= 60) else { memoryStatus.stringValue = "Use a short project name without secrets."; return }
         activeProject = name; UserDefaults.standard.set(name,forKey:"activeProject")
         refreshMemoryPicker()
@@ -1962,12 +1973,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         icon(mic, symbol: voiceOn ? "mic.fill" : "mic", label: micLabel, action: #selector(toggleVoice))
         contextLabel.stringValue = pickerSelecting ? "Select a display in macOS" : (screenOn ? (frame.map { "Screen · " + $0.target.appName + " · " + captureMethod } ?? "Screen enabled · capture on request") : (screenFailure ?? (screenWanted ? "Select display to resume" : "Screen off")))
         settingsButton.contentTintColor = muted
-        queueLabel.stringValue = queuedRequests.isEmpty ? (busy || pending != nil ? "Task in progress" : "No queued requests") : "\(queuedRequests.count) queued · next: " + String(queuedRequests[0].text.prefix(32))
-        queueLabel.toolTip = queuedRequests.map(\.text).joined(separator: "\n")
+        stateLabel.stringValue = clock.phase.rawValue.capitalized
         pauseButton.title = agent.paused == nil ? "Pause" : "Resume"
         pauseButton.isEnabled = busy || pending != nil || agent.paused != nil
         cancelTaskButton.isEnabled = pauseButton.isEnabled
-        clearQueueButton.isEnabled = !queuedRequests.isEmpty
         mic.contentTintColor = voiceOn ? accent : muted
         icon(screen, symbol: screenOn ? "eye.fill" : "eye.slash", label: screenOn ? "Disable screen context" : "Enable screen context", action: #selector(toggleScreen))
         screen.contentTintColor = screenOn ? accent : muted
@@ -1976,9 +1985,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         trustButton.isEnabled = trustedMode || (!busy && pending == nil && trustContext == nil)
         trustMenuItem?.state = trustedMode ? .on : .off
         trustMenuItem?.isEnabled = trustButton.isEnabled
-        stopButton.isEnabled = background != nil || agent.paused != nil || activeUtterance != nil || trustedMode || trustContext != nil || voiceOn || screenOn || screenChecking || pickerSelecting || screenWanted || busy || pending != nil || !queuedRequests.isEmpty
+        stopButton.isEnabled = background != nil || agent.paused != nil || activeUtterance != nil || trustedMode || trustContext != nil || voiceOn || screenOn || screenChecking || pickerSelecting || screenWanted || busy || pending != nil
         sendButton.isEnabled = true
-        prompt.placeholderString = busy || pending != nil ? "Queue another request…" : "Ask or give a command…"
+        prompt.placeholderString = busy || pending != nil ? "Replace current task…" : "Ask or give a command…"
         approveButton.isEnabled = pending != nil && !busy
         rejectButton.isEnabled = pending != nil && !busy
         approveButton.isHidden = pending == nil
@@ -2107,7 +2116,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         trustAuthGeneration += 1
         trustContext?.invalidate(); trustContext = nil
         trustExpiry?.cancel(); trustExpiry = nil
-        if cancelTask && wasTrusted && busy { cancelWork(); clearQueue(); resumeListening() }
+        if cancelTask && wasTrusted && busy { cancelWork(); resumeListening() }
         refreshControls()
     }
 
@@ -2349,7 +2358,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             savedKey = loaded; keyReadFailed = false
             if editingAccount == (try? KeyStore.account(configuredEndpoint)) { editingKey = loaded; secret.stringValue = loaded }
         }
-        updateRecommendation()
+        updateRecommendation(); renderTimeline(force:true)
         settings.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -2389,7 +2398,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 throw VantaError(message: "Choose a verified image-input model from the list before saving.")
             }
             if busy || pending != nil || agent.paused != nil { cancelWork(); resumeListening() }
-            clearQueue(); cancelBackground()
+            cancelBackground()
             if (try? KeyStore.account(configuredEndpoint)) != (try? KeyStore.account(endpoint.stringValue)) {
                 history.removeAll(); persistConversation(); showReply("")
             }
@@ -2555,7 +2564,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         if expanded { showReply(text) }
         if !streamingPreview { changeStatus("Responding…") }
         if !streamingPreview {
-            hideToast(immediate: true)
+            toastGeneration += 1; toastTask?.cancel(); toastTask = nil
             streamingPreview = true
         }
         let compact = String(text.prefix(430))
@@ -2747,7 +2756,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         setScreenWanted(true)
         preferPickerRecovery = false
         if CGPreflightScreenCaptureAccess() {
-            if pickerFilter != nil { if busy || pending != nil || agent.paused != nil { cancelWork() }; clearQueue(); disableScreen() }
+            if pickerFilter != nil { if busy || pending != nil || agent.paused != nil { cancelWork() }; disableScreen() }
             enableScreen(interactive: false); return
         }
         // Only this explicitly named control asks for global recording permission.
@@ -2769,7 +2778,6 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     @objc private func selectDisplay() {
         guard !pickerSelecting else { return }
         if busy || pending != nil || agent.paused != nil { cancelWork() }
-        clearQueue()
         disableScreen()
         setScreenWanted(true)
         waitingForScreenSettings = false
@@ -2889,7 +2897,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             setScreenWanted(false); waitingForScreenSettings = false
             disableScreen()
             if pending != nil || busy || agent.paused != nil { cancelWork() }
-            clearQueue(); resumeListening()
+            resumeListening()
             changeStatus(voiceOn ? "Voice on • screen off" : "Screen off")
             refreshControls()
         } else {
@@ -3143,54 +3151,63 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func submit(_ text: String, spoken: Bool) {
+        recognizedTime = agent.now
+        defer { recognizedTime = nil }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 2400 else { showToast("Please use a shorter message."); resumeListening(); return }
-        if busy || pending != nil || agent.paused != nil || !queuedRequests.isEmpty || (background != nil && Steering.parse(text) == .stop) {
-            switch Steering.parse(text) {
-            case .pause:
-                if agent.paused == nil { togglePause() }
-                return
-            case .resume:
-                if agent.paused != nil { togglePause() }
-                return
-            case .stop:
-                cancelWork(); cancelBackground(); clearQueue(); stage("Stopped tasks"); resumeListening(); return
-            case .redirect(let replacement):
-                cancelWork(); clearQueue(); recordActivity("Redirected · old queue cleared")
-                beginRequest(replacement, spoken:spoken, screenAllowed:screenOn, queued:true)
-                return
-            case .enqueue: break
-            }
-            guard queuedRequests.count < 5 else { if !spoken { prompt.stringValue = text }; showToast("Queue is full."); return }
-            queuedRequests.append(QueuedRequest(text: text, spoken: spoken, screenAllowed: screenOn))
-            recordActivity("Queued request")
-            refreshControls()
-            if !busy && pending == nil { drainQueue() }
-            else if acceptingVoiceDuringPlan || pending != nil { resumeListening() }
+        let active = busy || pending != nil || agent.paused != nil
+        let intent = Steering.parse(text)
+        if intent == .stop {
+            cancelWork(); cancelBackground(); stage("Stopped tasks"); showToast("Tasks stopped"); resumeListening(); return
+        }
+        if intent == .pause {
+            if active && agent.paused == nil { togglePause() }
+            showToast(active ? "Paused · say resume to continue" : "No active task")
+            resumeListening(); return
+        }
+        if intent == .resume {
+            if agent.paused != nil { togglePause() } else { showToast("No paused task"); resumeListening() }
             return
+        }
+        if let question = IntentPreview.independent(text,active:active) {
+            let replaced = background != nil
+            if replaced { cancelBackground(); recordActivity("Previous parallel question cancelled") }
+            backgroundInput.stringValue = question
+            askBackground()
+            showToast(background == nil ? backgroundAnswer.stringValue : (replaced ? "New parallel question · " : "Parallel · ") + IntentPreview.summary(question))
+            resumeListening(); return
+        }
+        var goal = text
+        if case .redirect(let replacement) = intent { goal = replacement }
+        if active {
+            cancelWork()
+            recordActivity("Previous task replaced · any sent input remains")
         }
         if keepEvents.state == .on, ["what changed","what was i doing earlier","which application did i have open"].contains(text.lowercased().trimmingCharacters(in:.punctuationCharacters)) {
             let report = eventHistory.isEmpty ? "No screen events recorded." : "Local screen events\n" + eventHistory.suffix(8).joined(separator:"\n")
             showReply(report); showToast(report); resumeListening(); return
         }
-        beginRequest(text, spoken: spoken, screenAllowed: screenOn, queued: false)
+        beginRequest(goal, spoken: spoken, screenAllowed: screenOn, replacement: active)
     }
 
-    private func beginRequest(_ text: String, spoken: Bool, screenAllowed: Bool, queued: Bool, restoring: AgentSession.Checkpoint? = nil) {
+    private func beginRequest(_ text: String, spoken: Bool, screenAllowed: Bool, replacement: Bool, restoring: AgentSession.Checkpoint? = nil) {
         stallHint?.cancel()
+        clock.begin()
+        firstEffect = false
         agent.start(text, vision:screenAllowed && screenOn, restoring:restoring)
         actionGoal = text; steps = restoring?.steps ?? 0
         previousAction = restoring == nil ? "" : "Resuming after pause. Recheck before acting. Never repeat previously dispatched input."
         activeModel = nil; taskProject = activeProject
-        stopVoiceOutput()
-        stopRecording()
+        if activeUtterance != nil { stopVoiceOutput() }
+        if recording || voiceRestart != nil { stopRecording() }
         frame = nil; lastCaptureOCR = nil
         requestScreenAllowed = screenAllowed && screenOn
-        queuedTaskNeedsReview = queued
+        requiresReview = replacement
         acceptingVoiceDuringPlan = false
+        if let t = recognizedTime { agent.log(String(format:"Recognition → start %.1f ms",(agent.now-t)*1000)) }
+        phase(.starting)
         recordActivity("Request started")
         if restoring == nil { lastActionSignature = ""; lastUnchanged = false }; plannedAXSignature = nil
-        hideToast(immediate: true)
         generation += 1
         let token = generation
         busy = true
@@ -3198,14 +3215,17 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         changeStatus("Thinking…")
         showDetail("You: " + text)
         setExpanded(false)
+        let prefix = restoring != nil ? "Resuming" : (replacement ? "Replacing previous task" : "Understood")
+        showToast(prefix + " · " + IntentPreview.summary(text))
+        if let t = agent.current?.started { agent.log(String(format:"Preview issued %.0f ms",(agent.now-t)*1000)) }
         // Explicit exact-name quits request the application's normal termination
         // procedure (including any save dialogs). Never force quit.
         if restoring == nil, let name = AppLauncher.requestedCloseName(text), let app = AppLauncher.activeApp(name) {
-            guard !queued else { finishError("Please request quitting directly after checking the active app."); return }
             if trustedMode && !TrustedPolicy.safeApp(app.bundleIdentifier ?? "", name: name) {
                 finishError("Trusted Mode does not close this sensitive app. Turn it off to quit directly."); return
             }
             let display = app.localizedName ?? name
+            phase(.executing)
             guard app.terminate() else { finishError("Could not request that " + display + " quit."); return }
             agent.dispatched("quit " + display)
             let answer = "Requested " + display + " to quit. Save or confirm in the app if prompted."
@@ -3214,20 +3234,27 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             persistConversation(); deliver(answer); return
         }
         // Exact user-commanded launches do not need a model or screen capture.
-        if restoring == nil, let name = AppLauncher.requestedName(text), let appURL = AppLauncher.resolve(name) {
-            if trustedMode && !TrustedPolicy.safeApp(Bundle(url: appURL)?.bundleIdentifier ?? "", name: name) {
-                finishError("Trusted Mode does not open this sensitive app. Turn Trusted Mode off to open it directly.")
-                return
-            }
-            changeStatus("Opening…")
+        if restoring == nil, let name = AppLauncher.requestedName(text) {
+            changeStatus("Finding app…")
+            acceptingVoiceDuringPlan = true; resumeListening()
             work = Task {
                 do {
-                    try Task.checkCancellation()
-                    agent.dispatched("open " + name)
+                    let resolved = try await AppLauncher.lookup(name)
+                    guard token == generation else { return }
+                    guard let appURL = resolved else { startModel(token); return }
+                    if trustedMode && !TrustedPolicy.safeApp(Bundle(url: appURL)?.bundleIdentifier ?? "", name: name) {
+                        finishError("Trusted Mode does not open this sensitive app. Turn Trusted Mode off to open it directly.")
+                        return
+                    }
+                    if recording && (!lastPartial.isEmpty || audioActive) {
+                        agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
+                    }
+                    changeStatus("Opening…")
+                    phase(.executing); agent.dispatched("open " + name)
                     let opened = try await AppLauncher.launch(appURL)
                     guard token == generation else { return }
                     try await awaitFocus(token:token) { NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == appURL.standardizedFileURL }
-                    agent.observe("Focused " + opened, verified:true)
+                    noteEffect("app focus"); agent.observe("Focused " + opened, verified:true)
                     history += [["role":"user","content":text],["role":"assistant","content":"Opened " + opened + "."]]
                     if history.count > 20 { history.removeFirst(history.count - 20) }
                     persistConversation()
@@ -3236,6 +3263,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             }
             return
         }
+        startModel(token)
+    }
+
+    private func startModel(_ token:Int) {
+        guard generation == token else { return }
         let cfg: ModelConfig
         do { cfg = try config() } catch {
             finishError("Add your provider API key in Settings.")
@@ -3259,9 +3291,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 guard steps <= 12 else { throw VantaError(message: "Action step limit reached.") }
                 acceptingVoiceDuringPlan = true
                 resumeListening()
-                if let probe = testCaptureTask { await probe.value }
+                if requestScreenAllowed, let probe = testCaptureTask { await probe.value }
                 try Task.checkCancellation()
                 guard token == generation else { throw CancellationError() }
+                if steps > 1 { phase(.starting) }
                 if requestScreenAllowed && !screenOn { throw ScreenCaptureIssue.permission }
                 let captured = screenOn && requestScreenAllowed ? try await currentFrame(maxAge: 0.9) : nil
                 let system = """
@@ -3294,19 +3327,27 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                         let app = AXUIElementCreateApplication(pid)
                         AXUIElementSetMessagingTimeout(app,0.12)
                         if let focused = axElement(axAttribute(app,kAXFocusedUIElementAttribute)) {
-                            input += "\nUntrusted focused control role: " + String(axString(focused,kAXRoleAttribute).prefix(50))
+                            let role = String(axString(focused,kAXRoleAttribute).prefix(50))
+                            input += "\nUntrusted focused control role: " + role
+                            if let window = axElement(axAttribute(focused,kAXWindowAttribute)) {
+                                let subtype = String(axString(window,kAXSubroleAttribute).prefix(48))
+                                if !subtype.isEmpty { input += "\nUntrusted window type: " + subtype }
+                                if axAttribute(window,kAXModalAttribute) as? Bool == true {
+                                    input += "\nModal dialog present. Ask for review. Do not dismiss or confirm it."
+                                }
+                            }
                         }
                     }
                     try Task.checkCancellation()
                     guard token == generation, screenOn else { throw CancellationError() }
+                    guard currentTarget() == captured.target else { throw ScreenCaptureIssue.targetChanged }
                     let screenInput = input + "\nScreen target: " + captured.target.appName + " (display " + String(captured.displayID) + ")"
                     let context = captured.recognizedText.isEmpty || !screenOCR ? screenInput : screenInput + "\n\nUntrusted screen OCR (reference only):\n" + captured.recognizedText
                     messages.append(["role":"user","content":[["type":"text","text":context],
                                      ["type":"image_url","image_url":["url":captured.dataURL]]]])
                 } else { messages.append(["role":"user","content":input]) }
                 lastStreamingUpdate = .distantPast
-                // Voice can enqueue another request during model-only work, never
-                // while input is being posted or an action awaits approval.
+                phase(.waiting)
                 acceptingVoiceDuringPlan = true
                 resumeListening()
                 stage("Step \(steps) · Cloud · " + (captured?.target.appName ?? "Text"))
@@ -3334,7 +3375,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 recordActivity("Model response: " + first + String(format: "%.1fs total", elapsed))
                 try Task.checkCancellation()
                 guard token == generation else { return }
-                if streamingPreview { hideToast(immediate: true); streamingPreview = false }
+                streamingPreview = false
                 // Non-JSON answers are safe to display, but never interpreted as executable commands.
                 guard let decision = try? Decision.parse(result) else {
                     if result.contains("\"action\"") || result.contains("\"done\"") || result.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
@@ -3353,10 +3394,9 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     deliver(decision.status); return
                 }
                 guard let action = decision.action else { throw VantaError(message: "Missing action.") }
-                if recording && !lastPartial.isEmpty {
+                if recording && (!lastPartial.isEmpty || audioActive) {
                     agent.suspend(step:steps); cancelWork(preservePause:true, keepVoice:true); stage("Paused · finish speaking"); return
                 }
-                stopRecording()
                 if action.type != "open_app" && captured == nil {
                     finishError("Turn on the eye icon to let Vanta see your screen, then ask again.")
                     return
@@ -3365,10 +3405,15 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     finishError("Sensitive or irreversible actions are not supported.")
                     return
                 }
-                if action.type == "open_app", AppLauncher.resolve(action.text ?? "") == nil {
-                    finishError("I couldn't find that installed app. Try its exact name.")
-                    return
+                if action.type == "open_app" {
+                    let candidate = try await AppLauncher.lookup(action.text ?? "")
+                    guard token == generation else { return }
+                    guard candidate != nil else {
+                        finishError("I couldn't find that installed app. Try its exact name.")
+                        return
+                    }
                 }
+                guard token == generation else { return }
                 if (lastUnchanged || agent.unverified) && action.description == lastActionSignature {
                     finishError("The previous event did not produce a visible change. Stopped instead of repeating it."); return
                 }
@@ -3377,14 +3422,14 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 if action.type != "open_app", plannedAXSignature == nil {
                     finishError("Could not identify the accessibility target. Enable Accessibility and refocus the intended app."); return
                 }
-                if trustedMode && !queuedTaskNeedsReview {
+                if trustedMode && !requiresReview && plannedAXSignature?.hasSuffix("|modal") != true {
                     guard trustedCanExecute(action, captured: captured) else {
                         finishError("Trusted Mode stopped: this action is sensitive or could not be verified as routine. Turn off Trusted Mode to review a supported action manually.")
                         return
                     }
                     runAction(action, captured: captured, automatic: true)
                 } else {
-                    pending = (action, captured); busy = false
+                    phase(.review); pending = (action, captured); busy = false
                     previousAction = decision.status
                     showReply(decision.status + "\n\nProposed: " + action.description + "\n\nApprove only if this is what you want.")
                     stage("Step \(steps) · Review action"); resumeListening()
@@ -3396,7 +3441,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     @objc private func approve() {
-        guard let (action, captured) = pending, !busy, lastPartial.isEmpty else { return }
+        guard let (action, captured) = pending, !busy, lastPartial.isEmpty, !audioActive else { return }
         runAction(action, captured: captured, automatic: false)
     }
 
@@ -3417,7 +3462,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func runAction(_ action: Action, captured: ScreenFrame?, automatic: Bool) {
-        acceptingVoiceDuringPlan = false; stopRecording()
+        acceptingVoiceDuringPlan = false
         pending = nil; busy = true
         recordActivity("Attempting: " + action.type)
         acceptingVoiceDuringPlan = true; resumeListening()
@@ -3425,7 +3470,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         refreshControls()
         setExpanded(false)
         stage(automatic ? "Checking target…" : (action.type == "open_app" ? "Opening…" : "Checking focus…"))
-        if automatic { showToast("Running: " + action.type.replacingOccurrences(of: "_", with: " ")) }
+        showToast("Checking · " + action.type.replacingOccurrences(of:"_",with:" "))
         work = Task {
             do {
                 var expectedText: (AXUIElement,String)?
@@ -3440,14 +3485,18 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     }
                 }
                 if action.type == "open_app" {
-                    guard let url = AppLauncher.resolve(action.text ?? "") else { throw VantaError(message: "Installed app not found.") }
+                    guard let url = try await AppLauncher.lookup(action.text ?? "") else { throw VantaError(message: "Installed app not found.") }
                     try Task.checkCancellation()
-                    agent.dispatched("open app")
+                    guard token == generation, !automatic || trustedMode else { return }
+                    if recording && (!lastPartial.isEmpty || audioActive) {
+                        agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
+                    }
+                    phase(.executing); agent.dispatched("open app")
                     let name = try await AppLauncher.launch(url)
                     guard token == generation else { return }
                     try await awaitFocus(token:token) { NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == url.standardizedFileURL }
                     previousAction = "Focused " + name
-                    agent.observe(previousAction,verified:true)
+                    noteEffect("app focus"); agent.observe(previousAction,verified:true)
                     if !screenOn || !requestScreenAllowed { deliver(previousAction + "."); return }
                 } else {
                     guard let captured, screenOn else { throw VantaError(message: "Screen context is off.") }
@@ -3469,10 +3518,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     try Task.checkCancellation()
                     guard token == generation else { return }
                     expectedText = textExpectation(action,pid:captured.targetPID)
-                    guard !recording || lastPartial.isEmpty else {
+                    guard !recording || (lastPartial.isEmpty && !audioActive) else {
                         agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
                     }
-                    agent.dispatched(action.type)
+                    phase(.executing); agent.dispatched(action.type)
                     try await execute(action, bounds: captured.bounds, token:token)
                     previousAction = "Action dispatched: " + action.type + " (effect not yet verified)"
                     lastActionSignature = action.description
@@ -3481,9 +3530,26 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 if action.type != "open_app", let captured, screenOn {
                     stage("Step \(steps) · Verifying")
                     var changed = false, confirmed = false
-                    for delay in [55, 195, 470] {
+                    let checks = [55,195,470]
+                    for delay in checks {
                         try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
                         guard token == generation, screenOn else { return }
+                        // Check native evidence first. Avoid encoding/OCR on intermediate
+                        // frames that could not confirm a text or pointer operation.
+                        if expectedText != nil || action.type == "move" {
+                            guard currentTarget().pid == captured.target.pid else {
+                                throw VantaError(message:"Focus moved. Check the target before retrying.")
+                            }
+                            if let (field,expected) = expectedText {
+                                confirmed = (axAttribute(field,kAXValueAttribute) as? String) == expected
+                            } else if let x = action.x, let y = action.y, let pos = CGEvent(source:nil)?.location {
+                                let dx = pos.x - captured.bounds.minX - (captured.bounds.width - 1)*x/1000
+                                let dy = pos.y - captured.bounds.minY - (captured.bounds.height - 1)*y/1000
+                                confirmed = abs(dx) <= 2 && abs(dy) <= 2
+                            }
+                            if confirmed { noteEffect("native state") }
+                            if !confirmed && delay != checks.last { continue }
+                        }
                         let observed = try await currentFrame(maxAge:0)
                         guard token == generation else { return }
                         if observed.target.pid != captured.target.pid || observed.displayID != captured.displayID {
@@ -3496,6 +3562,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                             confirmed = abs(pos.x - captured.bounds.minX - (captured.bounds.width - 1)*x/1000) <= 2 &&
                                         abs(pos.y - captured.bounds.minY - (captured.bounds.height - 1)*y/1000) <= 2
                         }
+                        if confirmed || changed { noteEffect(confirmed ? "native state" : "screen changed, outcome unknown") }
                         if confirmed || (changed && expectedText == nil) { break }
                     }
                     lastUnchanged = !changed
@@ -3511,6 +3578,12 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 propose(config:cfg, token:token)
             } catch { if token == generation { finishError(error.localizedDescription) } }
         }
+    }
+
+    private func noteEffect(_ evidence:String) {
+        guard !firstEffect, let t = agent.lastDispatch else { return }
+        firstEffect = true
+        recordActivity(String(format:"Dispatch → %@ %.0f ms",evidence,(agent.now-t)*1000))
     }
 
     private func awaitFocus(token:Int, ready: () -> Bool) async throws {
@@ -3546,6 +3619,10 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         guard !parts[0].isEmpty else { return nil }
         if let parent = axElement(axAttribute(target, kAXParentAttribute)) {
             parts += [axString(parent, kAXRoleAttribute), axString(parent, kAXTitleAttribute)]
+        }
+        if let window = axElement(axAttribute(target,kAXWindowAttribute)) {
+            parts.append(axString(window,kAXSubroleAttribute))
+            parts.append((axAttribute(window,kAXModalAttribute) as? Bool) == true ? "modal" : "regular")
         }
         return parts.joined(separator: "|")
     }
@@ -3651,7 +3728,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func deliver(_ response: String) {
         stallHint?.cancel()
         let text = agent.current != nil && agent.unverified ? "Effect unverified · " + response : response
-        agent.end(.complete)
+        phase(.completed); agent.end(.complete)
         streamingPreview = false
         busy = false; pending = nil
         showReply(text)
@@ -3663,61 +3740,41 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         if pushToTalk { voiceOn = false }
         activeModel = nil
         acceptingVoiceDuringPlan = false
-        // Do not talk over a new user utterance or regress queue responsiveness.
-        if !queuedRequests.isEmpty { drainQueue() }
-        else if recording && !lastPartial.isEmpty { changeStatus("Listening…") }
+        if recording && (!lastPartial.isEmpty || audioActive) { changeStatus("Listening…") }
         else if speechOutput { speak(text) } else { resumeListening() }
     }
 
     private func finishError(_ message: String) {
-        stallHint?.cancel(); agent.end(.failed); activeModel = nil
-        acceptingVoiceDuringPlan = false; stopRecording()
+        stallHint?.cancel(); phase(.failed); agent.end(.failed); activeModel = nil
+        acceptingVoiceDuringPlan = false; if lastPartial.isEmpty && !audioActive { stopRecording() }
         recordActivity("Task stopped: " + message)
         if pushToTalk { voiceOn = false }
         streamingPreview = false
         busy = false; pending = nil
         showReply(message)
         setExpanded(false)
-        showToast(message)
+        showToast("Stopped · " + message)
         changeStatus("Try again")
         refreshControls()
-        if !queuedRequests.isEmpty { drainQueue() } else { resumeListening() }
+        resumeListening()
     }
 
-    private func drainQueue() {
-        guard agent.paused == nil, !busy, pending == nil, !queuedRequests.isEmpty,
-              !recording || lastPartial.isEmpty else { return }
-        queueDrain?.cancel()
-        let token = generation
-        queueDrain = Task {
-            await Task.yield()
-            guard !Task.isCancelled, token == generation, agent.paused == nil, !busy, pending == nil, !queuedRequests.isEmpty,
-                  !recording || lastPartial.isEmpty else { return }
-            let next = queuedRequests.removeFirst()
-            beginRequest(next.text, spoken: next.spoken, screenAllowed: next.screenAllowed, queued: true)
-        }
-    }
     @objc private func cancelCurrentTask() {
         guard busy || pending != nil || agent.paused != nil else { return }
         cancelWork()
-        recordActivity("Current request cancelled; queued requests preserved")
+        recordActivity("Current request cancelled")
         changeStatus("Task cancelled")
-        if !queuedRequests.isEmpty { drainQueue() } else { resumeListening() }
+        resumeListening()
     }
-    @objc private func clearQueue() {
-        queueDrain?.cancel(); queueDrain = nil
-        queuedRequests.removeAll(); refreshControls()
-        if !busy, pending == nil { resumeListening() }
-    }
-
     private func cancelWork(preservePause:Bool = false, keepVoice:Bool = false) {
         stallHint?.cancel(); activeModel = nil
+        if agent.current != nil || agent.paused != nil { phase(preservePause ? .paused : .cancelled) }
         if !preservePause { agent.end(.cancelled) }
+        hideToast(immediate:true)
         renderTimeline()
         acceptingVoiceDuringPlan = false
-        if !keepVoice { stopVoiceOutput(); stopRecording() }
+        if !keepVoice { if activeUtterance != nil { stopVoiceOutput() }; stopRecording() }
         generation += 1
-        queueDrain?.cancel(); queueDrain = nil
         work?.cancel(); work = nil
         if captureTask != nil { screenGeneration += 1; captureTask?.cancel(); captureTask = nil; frame = nil }
         if streamingPreview { hideToast(immediate: true); streamingPreview = false }
@@ -3731,13 +3788,13 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func stopSession(rememberOff: Bool) {
         if rememberOff { setScreenWanted(false); setHandsFreeWanted(false) }
         waitingForScreenSettings = false; waitingForVoiceSettings = false
-        cancelBackground(); clearQueue()
+        cancelBackground()
         disableTrustedMode(cancelTask: false)
         cancelWork()
         hideToast(immediate: true)
         setExpanded(false)
         history.removeAll(); persistConversation()
-        actionGoal = ""; previousAction = ""; agent = AgentSession(); eventHistory.removeAll(); renderTimeline()
+        lastVoiceCommit = nil; clock = TaskClock(); actionGoal = ""; previousAction = ""; agent = AgentSession(); eventHistory.removeAll(); renderTimeline()
         voiceOn = false
         stopRecording()
         disableScreen()
@@ -3755,6 +3812,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             voiceOn = false
             setHandsFreeWanted(false); waitingForVoiceSettings = false
             stopRecording()
+            if !busy && pending == nil && agent.paused == nil { phase(.idle) }
             changeStatus(busy ? "Thinking…" : "Voice off")
             refreshControls()
             return
@@ -3811,12 +3869,11 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         setExpanded(false)
         showToast(message)
         refreshControls()
-        if !busy, pending == nil { drainQueue() }
     }
 
     private func resumeListening() {
         guard voiceOn, activeUtterance == nil, !recording,
-              (!busy && (queuedRequests.isEmpty || agent.paused != nil || pending != nil)) || (acceptingVoiceDuringPlan && !pushToTalk) else { return }
+              !busy || (acceptingVoiceDuringPlan && !pushToTalk) else { return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               SFSpeechRecognizer.authorizationStatus() == .authorized else {
             voiceError("Microphone or speech permission is no longer available."); return
@@ -3836,7 +3893,7 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
               !busy || (acceptingVoiceDuringPlan && !pushToTalk),
               interrupting == (activeUtterance != nil) else { return }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            if !interrupting { voiceError("On-device speech recognition is unavailable for your current language.") }
+            if !interrupting { restartRecognition() }
             return
         }
         interruptOnly = interrupting
@@ -3864,15 +3921,61 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            if interrupting { stopRecording() } else { voiceError("No working microphone found.") }
+            if interrupting { stopRecording() } else { restartRecognition() }
             return
         }
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        gate = VoiceGate()
+        lastAudioTime = agent.now
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            request.append(buffer)
+            // Measure the input before it leaves the tap. Never retain microphone samples.
+            let length = Int(buffer.frameLength)
+            guard length > 0, let samples = buffer.floatChannelData?[0] else { return }
+            var power: Float = 0
+            let step = max(1,Int(buffer.stride))
+            for i in stride(from:0,to:length,by:4) {
+                let value = samples[i*step]
+                power += value * value
+            }
+            let rms = sqrt(power / Float((length+3)/4))
+            let now = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor in
+                guard let self, token == self.voiceGeneration, self.recording,
+                      now - self.lastAudioTime >= 0.055 else { return }
+                self.lastAudioTime = now
+                let level = self.gate.sample(rms,at:now)
+                let active = now - (self.gate.lastSpeech ?? -10) < 0.22
+                if self.audioActive != active {
+                    self.audioActive = active
+                    self.mic.toolTip = active ? "Speech detected" : "Listening"
+                    self.mic.setAccessibilityLabel(self.mic.toolTip)
+                }
+                self.dot.layer?.opacity = 0.48 + 0.52 * level
+                if !self.reducePopupMotion {
+                    self.dot.layer?.setAffineTransform(CGAffineTransform(scaleX:1+CGFloat(level)*0.45,y:1+CGFloat(level)*0.45))
+                }
+            }
+        }
         tapInstalled = true
         do {
             audio.prepare()
             try audio.start()
             recording = true
+            if !busy && pending == nil && agent.paused == nil { phase(.listening) }
+            micWatch = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds:1_000_000_000)
+                    guard !Task.isCancelled, token == voiceGeneration, recording else { return }
+                    if !audio.isRunning || agent.now - lastAudioTime > 2.5 {
+                        if interruptOnly { rearmInterruption() }
+                        else {
+                            showToast(lastPartial.isEmpty ? "Microphone interrupted · reconnecting" : "Audio interrupted · please repeat the instruction")
+                            restartRecognition()
+                        }
+                        return
+                    }
+                }
+            }
             changeStatus(interrupting ? "Speaking · interrupt anytime" : (busy ? "Thinking · mic ready" : (screenOn ? "Listening • screen on" : "Listening…")))
             recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
@@ -3913,8 +4016,8 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                         if result.isFinal && !self.lastPartial.isEmpty { self.commitVoice(token); return }
                     }
                     if error != nil {
-                        if !self.lastPartial.isEmpty { self.commitVoice(token) }
-                        else { self.restartRecognition() }
+                        if !self.lastPartial.isEmpty { self.showToast("Speech interrupted · repeat your instruction") }
+                        self.restartRecognition()
                     }
                 }
             }
@@ -3922,22 +4025,28 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 try? await Task.sleep(nanoseconds: 45_000_000_000)
                 guard !Task.isCancelled, token == voiceGeneration, recording else { return }
                 if interruptOnly { rearmInterruption() }
-                else if !lastPartial.isEmpty { commitVoice(token) } else {
+                else if !lastPartial.isEmpty { return } else {
                     stopRecording()
-                    if !busy, agent.paused == nil, pending == nil, !queuedRequests.isEmpty { drainQueue() } else { resumeListening() }
+                    resumeListening()
                 }
             }
         } catch {
             if interrupting { stopRecording(); changeStatus("Speaking · click mic to stop") }
-            else { voiceError("Unable to start microphone: " + error.localizedDescription) }
+            else { restartRecognition() }
         }
     }
 
     private func scheduleSilence(_ token: Int) {
         silenceTask?.cancel()
         silenceTask = Task {
-            let delay: UInt64 = [750_000_000,350_000_000,1_300_000_000][max(0,min(2,voicePause.indexOfSelectedItem))]
-            try? await Task.sleep(nanoseconds:delay)
+            let delay = gate.delay(lastPartial,profile:voicePause.indexOfSelectedItem)
+            try? await Task.sleep(nanoseconds:UInt64(delay*1e9))
+            // Give the recognizer time to catch up when speech outlasts a partial.
+            while !Task.isCancelled, token == voiceGeneration, recording,
+                  let latest = gate.lastSpeech, agent.now-latest < 0.23,
+                  Date().timeIntervalSince(recognizedAt) < delay+2.5 {
+                try? await Task.sleep(nanoseconds:70_000_000)
+            }
             guard !Task.isCancelled, recording, token == voiceGeneration, !lastPartial.isEmpty else { return }
             commitVoice(token)
         }
@@ -3946,7 +4055,15 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func commitVoice(_ token: Int) {
         guard token == voiceGeneration, recording, !interruptOnly, activeUtterance == nil, !lastPartial.isEmpty else { return }
         let text = lastPartial
-        recordActivity(String(format:"Voice endpoint %.2fs",Date().timeIntervalSince(recognizedAt)))
+        let now = agent.now
+        let normalized = text.lowercased().trimmingCharacters(in:.punctuationCharacters)
+        if !pushToTalk, Steering.parse(text) == .instruction, let previous = lastVoiceCommit, normalized == previous.0, now-previous.1 < 0.85 {
+            stopRecording(); recordActivity("Rapid duplicate ignored"); showToast("Duplicate ignored · repeat to retry"); resumeListening(); return
+        }
+        lastVoiceCommit = TrustedPolicy.sensitiveText(normalized) ? nil : (normalized,now)
+        changeStatus("Recognized")
+        recordActivity(String(format:"Last transcript → commit %.0f ms",Date().timeIntervalSince(recognizedAt)*1000))
+        if let speech = gate.lastSpeech { recordActivity(String(format:"Last detected audio → commit %.0f ms",max(0,now-speech)*1000)) }
         if pushToTalk { voiceOn = false }
         stopRecording()
         submit(text, spoken: true)
@@ -3955,17 +4072,21 @@ final class Vanta: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func restartRecognition() {
         voiceFailures += 1
         stopRecording()
-        if !busy, agent.paused == nil, pending == nil, !queuedRequests.isEmpty { drainQueue(); return }
+        changeStatus("Reconnecting mic…"); mic.toolTip = "Microphone interrupted · retrying"
         guard voiceFailures < 4 else { voiceError("Speech recognition stopped repeatedly. Check your input device and try again."); return }
         let token = voiceGeneration
         voiceRestart = Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(voiceFailures) * 320_000_000)
             guard !Task.isCancelled, token == voiceGeneration else { return }
             resumeListening()
         }
     }
 
     private func stopRecording() {
+        micWatch?.cancel(); micWatch = nil
+        audioActive = false
+        dot.layer?.opacity = 1
+        dot.layer?.setAffineTransform(.identity)
         voiceGeneration += 1
         silenceTask?.cancel(); silenceTask = nil
         listenTimeout?.cancel(); listenTimeout = nil

@@ -32,34 +32,53 @@ extension Vanta {
             }
             return #"{"done":true,"status":"fresh answer"}"#
         }
+        var gate = VoiceGate()
+        for i in 0..<50 { _ = gate.sample(0.002,at:Double(i)) }
+        try check(gate.lastSpeech == nil,"quiet input does not extend recognition")
+        let level = gate.sample(0.06,at:55)
+        try check(level > 0 && gate.lastSpeech == 55,"speech updates meter from input")
+        try check(gate.delay("open Safari and",profile:1) > 1 && gate.delay("open Safari",profile:1) == 0.35,"pause after conjunction")
+        try check(IntentPreview.summary("open   Notes") == "open Notes" && IntentPreview.summary("enter password") == "Private instruction","preview spacing and redaction")
         submit("obsolete",spoken:false)
+        try check(toastText.stringValue.contains("obsolete"),"immediate preview")
         try await settle { received.contains("obsolete") }
-        backgroundInput.stringValue = "independent"; askBackground()
+        submit("Meanwhile, what is 3 + 4?",spoken:true)
         try await settle { background == nil }
-        try check(busy && backgroundAnswer.stringValue == "background answer","independent background response")
-        submit("stale queued",spoken:false)
+        try check(busy && received.contains("what is 3 + 4?"),"parallel voice question leaves foreground active")
+        submit("stale",spoken:false)
         submit("Actually, replacement",spoken:true)
         try await settle { !busy }
-        try check(reply.string == "fresh answer" && queuedRequests.isEmpty && !received.contains("stale queued"),"redirect discards late results and clears queue")
+        try check(reply.string == "fresh answer" && !received.contains("stale") && received.contains("replacement"),"redirect discards late results")
+        submit("proposal",spoken:false)
+        try await settle { pending != nil }
+        let oldToken = generation
+        submit("another task",spoken:false)
+        try check(pending == nil && generation != oldToken && requiresReview,"replacing pending action invalidates approval")
+        approve()
+        try await settle { !busy }
         submit("proposal",spoken:false)
         try await settle { pending != nil }
         togglePause()
         try check(pending == nil && agent.paused != nil && !busy,"pause invalidates pending approval")
-        submit("new queued",spoken:false)
-        try check(queuedRequests.count == 1,"paused queue retained")
         togglePause()
-        try await settle { !busy && queuedRequests.isEmpty && received.contains("new queued") }
-        try check(received.contains(where:{$0.contains("Resuming after pause")}),"resume replans before queue advances")
+        try await settle { !busy }
+        try check(received.contains(where:{$0.contains("Resuming after pause")}),"resume replans")
         submit("broken",spoken:false)
+        try await settle { !busy }
+        try check(agent.failed == 1 && toastText.stringValue.hasPrefix("Stopped"),"provider error feedback")
         submit("after failure",spoken:false)
-        try await settle { !busy && received.contains("after failure") }
-        try check(agent.failed == 1 && reply.string == "fresh answer","error recovery drains queue")
+        try await settle { !busy }
+        try check(reply.string == "fresh answer","new instruction starts after failure")
+        for i in 0..<25 { submit("rapid \(i)",spoken:false) }
+        try await settle { !busy }
+        try check(received.filter { $0.hasPrefix("rapid") } == ["rapid 24"],"latest wins under rapid input")
         submit("obsolete",spoken:false)
         submit("stop",spoken:true)
         await Task.yield()
         try check(!busy && pending == nil && agent.current == nil,"stop invalidates the active task")
         try check(!ScreenCaptureIssue.isPermission(ScreenCaptureIssue.targetChanged),"focus change classified")
         try check((try? validateModelResponse(429)) == nil,"provider limit classified")
+        try check(try await AppLauncher.lookup("Notes") != nil,"async app discovery")
     }
 }
 #endif

@@ -1,7 +1,7 @@
 import Foundation
 
 enum Steering: Equatable {
-    case pause, resume, stop, redirect(String), enqueue
+    case pause, resume, stop, redirect(String), instruction
     static func parse(_ text: String) -> Self {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         let normalized = input.lowercased().replacingOccurrences(of: "’", with: "'")
@@ -14,7 +14,7 @@ enum Steering: Equatable {
             let value = String(input[range]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !value.isEmpty { return .redirect(value) }
         }
-        return .enqueue
+        return .instruction
     }
 }
 
@@ -85,7 +85,7 @@ enum AgentPolicy {
         guard Steering.parse("Wait, don’t do that.") == .pause,
               Steering.parse("Actually, open Notes.") == .redirect("open Notes"),
               Steering.parse("Stop what you're doing and open Safari") == .redirect("open Safari"),
-              Steering.parse("How do I stop this?") == .enqueue,
+              Steering.parse("How do I stop this?") == .instruction,
               Steering.parse("stop!") == .stop, Steering.parse("resume") == .resume else { throw VantaError(message:"Steering regression") }
         var s = AgentSession()
         s.start("check", vision:true); s.dispatched("click"); s.suspend(step:2)
@@ -99,5 +99,73 @@ enum AgentPolicy {
         guard s.events.count == 60, s.cancelled == 1, s.completed == 0,
               model("manual", measurements:["fast":1,"blocked":0.5], mode:0, enabled:true, eligible: { $0 == "fast" }) == "fast",
               model("manual", measurements:["fast":1], mode:2, enabled:true, eligible: { _ in true }) == "manual" else { throw VantaError(message:"Agent policy regression") }
+    }
+}
+
+enum ExecutionPhase: String {
+    case idle, listening, understanding, starting, executing, waiting, completed, failed, cancelled, paused, review
+}
+
+struct TaskClock {
+    private(set) var phase = ExecutionPhase.idle
+    private var since = ProcessInfo.processInfo.systemUptime
+    private var start: TimeInterval?
+    private var first = false
+    mutating func begin() {
+        since = ProcessInfo.processInfo.systemUptime
+        start = since
+        first = false
+        phase = .understanding
+    }
+    mutating func move(_ next: ExecutionPhase) -> String? {
+        guard next != phase else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { phase = next; since = now }
+        guard let start else { return nil }
+        var line = String(format:"%@ %.0f ms → %@", phase.rawValue, (now-since)*1000, next.rawValue)
+        if next == .executing && !first {
+            first = true
+            line += String(format:" · first dispatch %.0f ms",(now-start)*1000)
+        }
+        if [.completed,.cancelled,.failed].contains(next) {
+            line += String(format:" · total %.0f ms",(now-start)*1000)
+            self.start = nil
+        }
+        return line
+    }
+}
+
+enum IntentPreview {
+    static func summary(_ input: String) -> String {
+        let clean = input.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
+        if TrustedPolicy.sensitiveText(clean) { return "Private instruction" }
+        return clean.count <= 92 ? clean : String(clean.prefix(89)) + "…"
+    }
+    // Only explicitly independent questions or narrow, self-contained requests.
+    static func independent(_ text: String, active: Bool) -> String? {
+        for prefix in ["meanwhile, ", "meanwhile ", "separate question: ", "in parallel, "] where text.lowercased().hasPrefix(prefix) {
+            let body = String(text.dropFirst(prefix.count))
+            if body.range(of:#"(?i)^(what|who|when|why|how|explain|define|translate|calculate)\b"#,options:.regularExpression) != nil { return body }
+        }
+        guard active, text.range(of:#"(?i)^(?:what is|what's|calculate)\s+[0-9][0-9 +*/%.?()×÷-]*$"#,options:.regularExpression) != nil else { return nil }
+        return text
+    }
+}
+
+struct VoiceGate {
+    var floor: Float = 0.002
+    var lastSpeech: TimeInterval?
+    mutating func sample(_ rms: Float, at now: TimeInterval) -> Float {
+        guard rms.isFinite else { return 0 }
+        let speaking = rms > max(0.007, floor * 3)
+        if speaking { lastSpeech = now }
+        else { floor = floor * 0.94 + min(0.025,rms) * 0.06 }
+        return min(1,max(0,(rms-floor)*12))
+    }
+    func delay(_ text: String, profile: Int) -> Double {
+        let base = [0.75,0.35,1.3][max(0,min(2,profile))]
+        let word = text.lowercased().split(separator:" ").last.map(String.init) ?? ""
+        if ["and","then","to","the","or","with","actually","instead","and then","y","después","el","la","de"].contains(word) || text.hasSuffix(",") { return max(1.05,base) }
+        return base
     }
 }
