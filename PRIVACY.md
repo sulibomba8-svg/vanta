@@ -39,3 +39,7 @@ Hands-free recognition can remain active during planning and input. Verification
 ## 2.1 input and observation
 
 Microphone level estimates drive the meter and speech endpoint locally. The most recent normalized voice instruction may be held in memory for duplicate detection until replaced or the session stops. Focused window type and modal state may accompany screen context. Performance timings stay local. Cancellation prevents future steps but cannot reverse dispatched input.
+
+## 2.2 observation
+
+Optional screen change detection samples a coarse image locally. Captures and screen-derived context may still be sent to your configured provider. Mouse monitoring runs during desktop actions when enabled. Optional early speech speaks a partial text-only response before the provider finishes.

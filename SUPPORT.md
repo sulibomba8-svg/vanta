@@ -46,3 +46,7 @@ See [the test guide](TESTING-2.0.md). In 2.0, screen diagnostics moved to Vision
 ## Vanta 2.1
 
 Use Voice → Pause before sending to choose Quick, Natural or Deliberate. If speech is cut short, choose Deliberate or push to talk. The dot reflects input level, including background noise. If audio drops out, repeat the full command after recovery. Check [2.1 tests and limits](TESTING-2.1.md).
+
+## Vanta 2.2
+
+Use General to configure mouse takeover, click markers and the emergency shortcut. Experimental native context is in Vision. Early speech is in Voice. See [testing](TESTING-2.2.md).

@@ -79,6 +79,37 @@ extension Vanta {
         try check(!ScreenCaptureIssue.isPermission(ScreenCaptureIssue.targetChanged),"focus change classified")
         try check((try? validateModelResponse(429)) == nil,"provider limit classified")
         try check(try await AppLauncher.lookup("Notes") != nil,"async app discovery")
+        let box = CGRect(x:-1920,y:200,width:1920,height:1080)
+        let mapped = GuideOverlay.point(x:1000,y:1000,screen:box)
+        try check(mapped == CGPoint(x:-1,y:201),"secondary screen coordinate mapping")
+        try check(!InputOrigin.takeover(tag:InputOrigin.tag,distance:99,moving:true) &&
+                  InputOrigin.takeover(tag:0,distance:4,moving:true) &&
+                  InputOrigin.takeover(tag:0,distance:0,moving:false),"manual versus posted input")
+        try check(ObservationEngine.appQuestion("Which app is active?") && !ObservationEngine.appQuestion("Which app is active and close it?"),"native question is exact")
+        try check(SpeechLead.sentence("The answer is 42. Next sentence") == "The answer is 42." &&
+                  SpeechLead.sentence("A partial reply") == nil &&
+                  SpeechLead.remaining("The answer is 42. Next sentence",after:"The answer is 42.") == "Next sentence","speech lead and suffix")
+        guard let canvas = CGContext(data:nil,width:320,height:200,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { throw VantaError(message:"Test image") }
+        let bounds = CGRect(x:0,y:0,width:320,height:200)
+        canvas.setFillColor(CGColor(gray:0,alpha:1)); canvas.fill(bounds)
+        let first = try await ObservationEngine.inspect(canvas.makeImage()!,bounds:bounds,ownWindows:[],quality:0.65,useOCR:false,reusable:nil,track:true)
+        canvas.setFillColor(CGColor(gray:1,alpha:1))
+        let patch = CGRect(x:20,y:140,width:40,height:40)
+        canvas.fill(patch)
+        let changed = try await ObservationEngine.inspect(canvas.makeImage()!,bounds:bounds,ownWindows:[],quality:0.65,useOCR:false,reusable:nil,track:true)
+        let area = changed.regions?.change(from:first.regions)
+        try check(area != nil && area!.maxX < 0.4 && area!.maxY < 0.5 && first.fingerprint != changed.fingerprint,"changed region and top-left orientation")
+        let masked = try await ObservationEngine.inspect(canvas.makeImage()!,bounds:bounds,ownWindows:[CGRect(x:20,y:20,width:40,height:40)],quality:0.65,useOCR:false,reusable:nil,track:false)
+        try check(masked.regions == nil && masked.fingerprint != changed.fingerprint && masked.text.isEmpty,"picker mask and feature rollback")
+        try check(changed.regions?.change(from:changed.regions) == nil,"unchanged regions")
+        submit("proposal",spoken:false)
+        try await settle { pending != nil }
+        let priorGeneration = generation
+        takeOver("Mouse takeover")
+        approve()
+        try check(agent.paused != nil && pending == nil && !busy && priorGeneration != generation,"takeover revokes old approval")
+        submit("stop",spoken:false)
+        try check(inputMonitor == nil && appMonitor == nil && agent.paused == nil && frame == nil,"monitor and frame cleanup")
     }
 }
 #endif

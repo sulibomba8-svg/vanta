@@ -169,3 +169,18 @@ struct VoiceGate {
         return base
     }
 }
+
+enum SpeechLead {
+    static func sentence(_ text:String) -> String? {
+        let excerpt = String(text.prefix(220))
+        guard !excerpt.contains("://"), !excerpt.contains("@"), !excerpt.contains("\u{60}"),
+              !TrustedPolicy.sensitiveText(excerpt),
+              let boundary = excerpt.range(of:#"[.!?]\s+(?=\S)"#,options:.regularExpression) else { return nil }
+        let part = String(excerpt[..<boundary.upperBound]).trimmingCharacters(in:.whitespacesAndNewlines)
+        return part.count >= 12 ? part : nil
+    }
+    static func remaining(_ text:String, after lead:String) -> String? {
+        guard text.hasPrefix(lead) else { return nil }
+        return String(text.prefix(1200).dropFirst(lead.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+}
