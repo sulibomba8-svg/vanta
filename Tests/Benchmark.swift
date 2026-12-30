@@ -14,6 +14,17 @@ extension Vanta {
             throw VantaError(message:"Timed out waiting for test transition")
         }
         try layoutSmokeTest()
+        var frameTimes:[Double] = []
+        for _ in 0..<20 {
+            var buffer = LatestFrame<Int>()
+            let t = ProcessInfo.processInfo.systemUptime
+            for i in 1...10_000 { buffer.offer(i,at:UInt64(i)) }
+            guard buffer.latest == 10_000, buffer.replaced == 9_999 else { throw VantaError(message:"Buffer invariant failed") }
+            frameTimes.append((ProcessInfo.processInfo.systemUptime-t)*1000)
+        }
+        frameTimes.sort()
+        print("Synthetic 10k frame-slot updates · median",(frameTimes[9]+frameTimes[10])/2,"p95",frameTimes[18],"ms · depth 1")
+
         savedKey = "fixture"
         configuredEndpoint = "https://example.invalid/v1"
         configuredModel = "fixture"

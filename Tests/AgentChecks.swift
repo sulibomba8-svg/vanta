@@ -18,6 +18,78 @@ extension Vanta {
         try check(!startup.settingsBuilt && startup.stopPicker.numberOfItems == 3 && startup.voicePause.numberOfItems == 3,"startup defers Settings without deferring runtime preferences")
         startup.panel.orderOut(nil)
         try layoutSmokeTest()
+        try check(!startup.expandedBuilt && !startup.toastBuilt,"compact startup leaves optional views unconstructed")
+        for item in settingsTabs.tabViewItems {
+            settingsTabs.selectTabViewItem(item)
+            settings.contentView?.layoutSubtreeIfNeeded()
+            guard let scroll = item.view as? SettingsScrollView,
+                  let page = scroll.documentView as? FlippedSettingsView else { throw VantaError(message:"Settings page missing") }
+            page.reflow(width:scroll.contentSize.width)
+            let ordered = page.subviews.sorted { $0.frame.minY < $1.frame.minY }
+            let contained = ordered.allSatisfy { $0.frame.width > 0 && $0.frame.height > 0 && page.bounds.contains($0.frame) }
+            let separated = zip(ordered,ordered.dropFirst()).allSatisfy { $0.0.frame.maxY <= $0.1.frame.minY }
+            try check(contained && separated,"Settings row geometry: " + item.label)
+        }
+        settingsTabs.selectTabViewItem(at:0)
+        if let scroll = settingsTabs.selectedTabViewItem?.view as? SettingsScrollView,
+           let page = scroll.documentView as? FlippedSettingsView {
+            page.reflow(width:scroll.contentSize.width)
+            let oldHeight = settingStatus.frame.height
+            settingStatus.stringValue = String(repeating:"A longer connection status explains the provider response. ",count:12)
+            page.reflow(width:scroll.contentSize.width)
+            try check(settingStatus.frame.height >= oldHeight && page.bounds.contains(settingStatus.frame),"Settings status text reflows")
+        }
+        var buffer = LatestFrame<Int>()
+        try check(buffer.fresh(after:1) == nil,"empty frame buffer")
+        for i in 1...10_000 { buffer.offer(i,at:UInt64(i)) }
+        try check(buffer.latest == 10_000 && buffer.received == 10_000 && buffer.replaced == 9_999,"bounded newest-frame buffer under overload")
+        buffer.offer(1,at:2)
+        try check(buffer.latest == 10_000 && buffer.fresh(after:10_001) == nil,"reject stale frame and out-of-order delivery")
+        try check(buffer.fresh(after:10_001,confirmedIdleAt:10_002) == 10_000,"fresh idle confirmation permits last complete frame")
+        buffer.clear()
+        try check(buffer.latest == nil && buffer.fresh(after:10_001,confirmedIdleAt:10_003) == nil,"blank or interrupted frame invalidates cached pixels")
+        let cfg = SCStreamConfiguration()
+        let key = ScreenStreamKey(display:1,width:64,height:64,fps:8)
+        let fixture = FixtureScreenSession()
+        let engine = ScreenEngine(makeSession:{ fixture },requiresFilter:false)
+        let a = try await engine.next(key:key,filter:nil,config:cfg)
+        let b = try await engine.next(key:key,filter:nil,config:cfg)
+        try check(a.width == 16 && b.width == 16 && engine.starts == 1 && fixture.calls == 2,"persistent session reuse")
+        fixture.error = ScreenStreamError.timeout
+        do {
+            _ = try await engine.next(key:key,filter:nil,config:cfg)
+            throw VantaError(message:"Expected fixture timeout")
+        } catch ScreenStreamError.timeout { }
+        engine.noteFallback()
+        try check(engine.starts == 1 && engine.fallbacks == 1 && engine.key == key,"timeout retains stream for screenshot fallback")
+        fixture.error = nil
+        engine.stop()
+        try check(engine.key == nil,"stop invalidates configuration immediately")
+        do {
+            _ = try await engine.next(key:key,filter:nil,config:cfg)
+            throw VantaError(message:"Started while retiring")
+        } catch ScreenStreamError.occupied { }
+        await engine.waitForRetirement()
+        try check(fixture.stops == 1 && !engine.isRetiring,"retirement waits for stop")
+        let changedKey = ScreenStreamKey(display:2,width:64,height:64,fps:8)
+        _ = try await engine.next(key:changedKey,filter:nil,config:cfg)
+        try check(engine.starts == 2 && engine.key == changedKey,"restart on new display")
+        fixture.error = VantaError(message:"simulated permission failure")
+        do {
+            _ = try await engine.next(key:changedKey,filter:nil,config:cfg)
+            throw VantaError(message:"Expected simulated capture failure")
+        } catch { try check(engine.key == nil,"capture failure invalidates stream") }
+        await engine.waitForRetirement()
+        try check(fixture.stops == 2,"failed session retired")
+        engine.suspendForMemoryPressure()
+        do {
+            _ = try await engine.next(key:key,filter:nil,config:cfg)
+            throw VantaError(message:"Started during memory pressure")
+        } catch ScreenStreamError.stopped { }
+        try check(engine.starts == 2,"memory pressure prevents restarting live capture")
+        try check(ObservationEngine.focusedRoleQuestion("What kind of control is focused?") && !ObservationEngine.focusedRoleQuestion("What kind of control is focused and click it?"),"native role question is exact")
+        let metadata = AccessibilityObservation(focusedRole:"AXButton",windowType:"AXDialog",modal:true,controls:[],elapsed:1)
+        try check(metadata.prompt.contains("Ask for review"),"native modal state retains confirmation instruction")
         let payload = RequestPayload(values:["messages":[["role":"user","content":"Hello 🌎"]],"stream":true])
         let encoded = try await payload.encoded()
         let parsed = try JSONSerialization.jsonObject(with:encoded) as? [String:Any]
@@ -128,5 +200,20 @@ extension Vanta {
         submit("stop",spoken:false)
         try check(inputMonitor == nil && appMonitor == nil && agent.paused == nil && frame == nil,"monitor and frame cleanup")
     }
+}
+#endif
+
+#if VANTA_TESTS
+private final class FixtureScreenSession: ScreenSession {
+    var calls = 0, stops = 0
+    var error:Error?
+    var counts:(received:Int,replaced:Int,delivered:Int,changed:Int) { (calls,0,calls,0) }
+    var isHealthy:Bool { true }
+    func next(filter:SCContentFilter?,config:SCStreamConfiguration) async throws -> CGImage {
+        calls += 1
+        if let error { throw error }
+        return CGContext(data:nil,width:16,height:16,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+    }
+    func stop() async { stops += 1 }
 }
 #endif

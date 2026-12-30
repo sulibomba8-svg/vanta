@@ -1,37 +1,47 @@
 # Vanta engineering roadmap
 
-Performance first; intelligence second; visual polish third. Public releases are staged and independently validated.
+Performance first, architecture and intelligence second, visual polish third. Public releases are separately validated. 2.4 is the authorized public update; subsequent releases must satisfy the three-metric performance gate.
 
-| Version | Scope | Status |
+## Architecture audit and migration
+
+The production build uses native Swift/AppKit, ScreenCaptureKit, Vision, Apple Speech, Accessibility, URLSession, Keychain and LocalAuthentication. Entry point: `Vanta.swift` (native main); `build-macos.sh` builds the universal architecture-specific ZIPs and `test-agent.sh` runs fixture checks. The legacy TypeScript/Electron sources remain historical and are not used by current builds. `AgentSession.swift`, `Observation.swift`, `ScreenEngine.swift` and `VantaUpdater.swift` are genuine modules. The application delegate remains the VantaCore coordinator for incremental migration.
+
+2.3 used on-demand SCScreenshotManager for global access and a one-frame SCStream for picker/fallback; it cached shareable display metadata and exact JPEG OCR results. Screen-role queries could block the main actor. 2.4 adds the independent ScreenEngine session coordinator and bounded buffer, separates native metadata gathering, and adds actual local performance counters. Existing agent execution, voice, safety, model routing, memory and appearance are retained rather than rewritten.
+
+| Logical module | 2.4 implementation |
+|---|---|
+| VantaCore | Existing delegate and AgentSession coordination; partial migration |
+| ScreenEngine | Implemented ScreenEngine.swift; Observation.swift owns masking, OCR and visual region comparison |
+| RealtimeEngine | Partial: existing URLSession SSE and cancellation; audio/video routing planned |
+| AudioEngine | Partial: native AVAudioEngine and Speech currently coordinated by VantaCore |
+| ModelRouter | Partial: ModelConfig, VisionModels, AgentPolicy within current native files |
+| ActionEngine | Partial: existing native AppLauncher and AX/CGEvent execution |
+| SafetyEngine | Partial: existing TrustedPolicy, permission and generation checks, takeover |
+| MemoryEngine | Partial: existing AgentSession, LocalMemory, history and target-validated frame |
+| PerformanceEngine | Partial: ScreenPerformance and stream counters, existing resource and task timing |
+| VisualEngine | Partial: existing native island, Settings, guides and live status |
+
+No empty components or competing application processes are introduced. Architectural status reflects real code, not future module names.
+
+## Release progression
+
+| Version | Focus | Status |
 |---|---|---|
-| 2.3 | Startup, cancellable serialization, streaming, baseline instrumentation | Implemented; see release and testing notes |
-| 2.4 | Intelligence, natural speech, real-time observation | Planned |
-| 2.5 | Accessibility-first hybrid interaction, screenshot independence where reliable | Planned |
+| 2.3 | Deferred Settings, async serialization, streaming baseline | Public |
+| 2.4 | Persistent screen engine, bounded frames, native hints, state, instrumentation, faster interface path | Public update; live device validation pending |
+| 2.5 | Advanced screen intelligence, contextual element identification, hybrid visual and accessibility fusion, fewer unnecessary screenshots | Planned |
+| 2.6 | Real-time video pipeline, adaptive sampling and temporal understanding, frame prioritization, synchronization | Planned |
+| 2.7 | Audio engine foundation, continuous microphone architecture, buffering and voice activity | Planned |
+| 2.8 | Streaming speech intelligence, partial transcription, multilingual ASR and reduced latency | Planned |
+| 2.9 | Interruption and barge-in, immediate cancellation and user steering | Planned |
+| 3.0 | Real-time multimodal architecture, unified audio/video/event coordination, provider and session abstractions | Planned |
 
-## 2.3 — Performance foundation
+## Next engineering priorities
 
-The native AppKit application already has on-demand captures, a short-lived target-validated frame cache, exact JPEG-based OCR reuse, local exact-name app actions, provider streaming, native speech, approval checks and a cancellation generation. Preserve them. Settings now constructs its expensive views on demand, and the image/request preparation paths do not monopolize the UI thread. Keep the complete layout benchmark and separately measure initial island readiness. The full-layout target remains 0.5–0.7 s.
+- Validate real ScreenCaptureKit startup, idle confirmations, permission recovery, and capture latency across both architectures and multiple displays. Compare on-demand and persistent operation with controlled workloads; retain fallback before changing the default.
+- Extend bounded Accessibility traversal to reliably identify semantics and coordinates. Never use stale UI state to execute an action. Browser DOM access needs explicit permission. Images remain necessary for canvas, games, missing native data and visual verification.
+- Continue measuring first token, verified first action, actual capture/processing times, memory, CPU, speech accuracy and screenshot dependence. Report median/P95, success rates and workload conditions. Separate synthetic fixture measurements from device results.
+- Evaluate existing Speech recognition and alternative ASR on multilingual/noisy recordings. Remote transcription requires opt-in; no continuous provider audio or video upload by default.
+- Compare eligible image-capable models using the same workload, actual latency, cost, context, action accuracy and availability. Preserve provider and free-tier choices. Avoid switching provider or increasing cost without consent.
 
-## 2.4 — Intelligence and real-time interaction
-
-- Compare the current on-device Speech framework with faster or more accurate alternatives using multilingual and noisy test recordings, partial/final accuracy and recognition-to-dispatch percentiles. Keep microphone audio local by default; remote transcription requires explicit opt-in and separate privacy/cost disclosure.
-- Retain partial transcription, natural interruption, echo suppression and latest-command-wins semantics. Evaluate endpointing and context-aware vocabulary before replacing the speech pipeline.
-- Separate capture/observation from model planning and action verification with bounded queues, cancellation, adaptive sampling, and per-task target identity. Do not continuously upload frames or audio by default.
-- Evaluate actual model latency, first meaningful text, action validity, reliability, image input, tool support, context, costs and quotas. Retain only image-capable assistant models for general interaction; specialist speech is a separate subsystem.
-
-### Provider research
-
-[Groq speech-to-text documentation](https://console.groq.com/docs/speech-to-text) lists multilingual Whisper models. The [API reference](https://console.groq.com/docs/api-reference) describes audio-file transcription; do not assume it is a full-duplex streaming voice interface. [OpenRouter image inputs](https://openrouter.ai/docs/guides/overview/multimodal/image-understanding) support multipart image requests. Its [provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection) describes routing based on performance and cost. These are candidates, not verified performance winners.
-
-Use the same prompt/image corpus per eligible model, record availability and quota, run at least 20 trials per workload and compare median/P90/P95, structured-decision accuracy and errors. Compare time to first content separately from verified action. Do not automatically move private content to a new provider or select a paid model merely to reduce latency.
-
-## 2.5 — Screenshot independence
-
-- Extend the existing native observation seam with bounded macOS Accessibility traversal, semantic roles and labels, native app/window metadata and stable target identifiers. Browser DOM access must be explicit and authorized; do not assume access to every browser page.
-- Select the least costly reliable observation per task. Use semantic actions for exact, eligible targets, independently revalidate target identity and permission immediately before dispatch, and verify afterwards.
-- Fall back to screenshots for canvas, games, graphical content, incomplete accessibility data, and visual verification. Never treat an unchanged coarse image map as proof that input is safe.
-- Measure structured-only success and screenshot-required fraction by workload, and retain existing permission, Trusted Mode, emergency stop, review, and privacy boundaries.
-
-## Benchmark programme
-
-Keep all existing tests. Add repeated real-world Mac trials for startup, first model text, first verified action, multitasking, sustained memory/CPU, two-display observation, accessibility precision, screenshot dependence, speech accuracy and interruption latency. Report error rate and resource consumption alongside percentile latency. Mark fixture tests clearly; never use simulated timings as evidence of live-provider speed.
+Reference APIs: [Apple ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit), [Groq speech-to-text](https://console.groq.com/docs/speech-to-text), [OpenRouter image inputs](https://openrouter.ai/docs/guides/overview/multimodal/image-understanding). These are evaluation candidates, not measured performance winners.

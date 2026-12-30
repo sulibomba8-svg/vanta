@@ -51,6 +51,9 @@ enum ObservationEngine {
     static func appQuestion(_ text:String) -> Bool {
         ["which app is active","what app is active","which app am i using","what app am i using","what application is in focus"].contains(text.lowercased().trimmingCharacters(in:.punctuationCharacters))
     }
+    static func focusedRoleQuestion(_ text:String) -> Bool {
+        ["what kind of control is focused","which type of control is focused","what type of control is focused"].contains(text.lowercased().trimmingCharacters(in:.punctuationCharacters))
+    }
     static func inspect(_ image:CGImage, bounds:CGRect, ownWindows:[CGRect], quality:Double,
                         useOCR:Bool, reusable:(Data,String)?, track:Bool) async throws -> VisualSample {
         let worker = Task.detached(priority:.userInitiated) { () throws -> VisualSample in

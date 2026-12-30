@@ -70,6 +70,11 @@ jobs:
           fi
           latest_flag="--latest"
           current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          test -n "$current"
+          previous_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$current" --jq .sha)"
+          performance_exception=()
+          if [[ "$version" == "2.4" && "$current" == "v2.3" ]]; then performance_exception=(--allow-2-4-exception); fi
+          python3 performance-gate.py --validate --baseline-version "${current#v}" --baseline-commit "$previous_commit" --candidate-version "$version" --report "PERFORMANCE-$version.json" "${performance_exception[@]}"
           if [[ -n "$current" && "$(printf '%s\n' "$current" "$tag" | sort -V | tail -n 1)" != "$tag" ]]; then
             latest_flag="--latest=false"
           fi

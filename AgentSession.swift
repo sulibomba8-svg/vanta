@@ -2,14 +2,14 @@ import Foundation
 
 enum Steering: Equatable {
     case pause, resume, stop, redirect(String), instruction
+    private static let redirectPattern = try? NSRegularExpression(pattern: #"(?i)^(?:actually|instead|change of plan|stop what you['’]re doing and|stop and|wait[, ]+instead|do this instead)[,: ]+(.+)$"#)
     static func parse(_ text: String) -> Self {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         let normalized = input.lowercased().replacingOccurrences(of: "’", with: "'")
         if ["stop", "cancel", "stop everything", "cancel everything", "stop what you're doing"].contains(normalized) { return .stop }
         if ["wait", "hold on", "pause", "pause task", "don't do that", "wait, don't do that", "wait don't do that"].contains(normalized) { return .pause }
         if ["resume", "resume task", "continue task"].contains(normalized) { return .resume }
-        let pattern = #"(?i)^(?:actually|instead|change of plan|stop what you['’]re doing and|stop and|wait[, ]+instead|do this instead)[,: ]+(.+)$"#
-        if let match = try? NSRegularExpression(pattern: pattern).firstMatch(in: input, range: NSRange(input.startIndex..., in: input)),
+        if let match = redirectPattern?.firstMatch(in:input,range:NSRange(input.startIndex...,in:input)),
            let range = Range(match.range(at: 1), in: input) {
             let value = String(input[range]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !value.isEmpty { return .redirect(value) }

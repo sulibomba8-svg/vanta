@@ -1,0 +1,11 @@
+# Changelog
+
+## 2.4 — public update
+
+See [release notes](RELEASE-2.4.md) and [validation](TESTING-2.4.md). Adds opt-in persistent globally authorized ScreenCaptureKit sessions, a bounded fresh-frame buffer and adaptive change probe, structured native context, stream lifecycle recovery, and local timing/counter diagnostics. Default on-demand capture and picker fallback remain. Lighter compact startup, fixed-geometry interface chrome, single-pass Settings rows, deduplicated UI updates, and visible popup reuse during interruption. Adds a repeatable release-performance gate. No new dependency or bundle identity.
+
+## Previous public releases
+
+[2.3](RELEASE-2.3.md) · [2.2](RELEASE-2.2.md) · [2.1](RELEASE-2.1.md) · [2.0](RELEASE-2.0.md) · [1.9](RELEASE-1.9.md) · [1.8](RELEASE-1.8.md) · [1.7](RELEASE-1.7.md) · [1.6](RELEASE-1.6.md)
+
+Earlier version history is retained in the [README](README.md) and [GitHub releases](https://github.com/sulibomba8-svg/vanta/releases).
