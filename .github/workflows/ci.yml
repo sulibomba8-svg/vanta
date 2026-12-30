@@ -23,6 +23,9 @@ jobs:
       - run: bash build-macos.sh
         env:
           VANTA_TARGET_ARCH: ${{ matrix.arch }}
+      - name: Test native interface, screen intelligence and actions
+        if: matrix.arch == 'x86_64'
+        run: bash test-agent.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Vanta-macOS-${{ matrix.arch }}

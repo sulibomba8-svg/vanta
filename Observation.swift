@@ -28,11 +28,12 @@ struct RegionMap {
 struct VisualSample {
     let jpeg: Data
     let dataURL: String
-    let text: String
+    let index: VisualIndex
+    var text:String { index.text }
     let fingerprint: Data
     let regions: RegionMap?
-    init(_ jpeg:Data,_ text:String,_ image:CGImage, track:Bool) {
-        self.jpeg = jpeg; self.text = text
+    init(_ jpeg:Data,_ index:VisualIndex,_ image:CGImage, track:Bool) {
+        self.jpeg = jpeg; self.index = index
         dataURL = "data:image/jpeg;base64," + jpeg.base64EncodedString()
         fingerprint = Data(SHA256.hash(data:jpeg))
         regions = track ? RegionMap.read(image) : nil
@@ -55,7 +56,7 @@ enum ObservationEngine {
         ["what kind of control is focused","which type of control is focused","what type of control is focused"].contains(text.lowercased().trimmingCharacters(in:.punctuationCharacters))
     }
     static func inspect(_ image:CGImage, bounds:CGRect, ownWindows:[CGRect], quality:Double,
-                        useOCR:Bool, reusable:(Data,String)?, track:Bool) async throws -> VisualSample {
+                        useOCR:Bool, reusable:VisualIndex?, track:Bool) async throws -> VisualSample {
         let worker = Task.detached(priority:.userInitiated) { () throws -> VisualSample in
                 var safeImage = image
                 if !ownWindows.isEmpty {
@@ -75,16 +76,8 @@ enum ObservationEngine {
                 let jpeg = NSBitmapImageRep(cgImage: safeImage).representation(using: .jpeg, properties: [.compressionFactor: quality])
                 try Task.checkCancellation()
                 guard let jpeg else { throw VantaError(message:"Screen encoding failed.") }
-                var text = ""
-                if useOCR, let reusable, reusable.0 == jpeg { return VisualSample(jpeg,reusable.1,safeImage,track:track) }
-                if useOCR {
-                    let request = VNRecognizeTextRequest()
-                    request.recognitionLevel = .fast
-                    request.usesLanguageCorrection = false
-                    try? VNImageRequestHandler(cgImage: safeImage).perform([request])
-                    text = String((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n").prefix(2400))
-                }
-                return VisualSample(jpeg,text,safeImage,track:track)
+                let index = useOCR ? try VisualUnderstandingEngine.inspect(safeImage,previous:reusable) : VisualIndex()
+                return VisualSample(jpeg,index,safeImage,track:track)
         }
         return try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
     }

@@ -13,6 +13,7 @@ extension Vanta {
             }
             throw VantaError(message:"Timed out waiting for test transition")
         }
+        try await ScreenChecks.run(check)
         let startup = Vanta()
         try startup.startupSmokeTest()
         try check(!startup.settingsBuilt && startup.stopPicker.numberOfItems == 3 && startup.voicePause.numberOfItems == 3,"startup defers Settings without deferring runtime preferences")

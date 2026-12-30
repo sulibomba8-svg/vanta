@@ -455,55 +455,13 @@ struct AccessibilityObservation {
         return text
     }
 
-    static func read(pid:pid_t?, includeLabels:Bool) async -> Self? {
-        guard let pid, AXIsProcessTrusted() else { return nil }
-        let worker = Task.detached(priority:.userInitiated) { () -> Self? in
-            let start = ProcessInfo.processInfo.systemUptime
-            func withinBudget() -> Bool { !Task.isCancelled && ProcessInfo.processInfo.systemUptime-start < 0.15 }
-            func attr(_ e:AXUIElement,_ name:String) -> CFTypeRef? {
-                guard withinBudget() else { return nil }
-                var result:CFTypeRef?
-                guard AXUIElementCopyAttributeValue(e,name as CFString,&result) == .success else { return nil }
-                return result
-            }
-            func element(_ value:CFTypeRef?) -> AXUIElement? {
-                guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-                return (value as! AXUIElement)
-            }
-            func label(_ e:AXUIElement,_ key:String) -> String {
-                String((attr(e,key) as? String ?? "").prefix(70)).replacingOccurrences(of:"\n",with:" ")
-            }
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app,0.05)
-            guard let focused = element(attr(app,kAXFocusedUIElementAttribute)) else { return nil }
-            var observedPID:pid_t = 0
-            guard AXUIElementGetPid(focused,&observedPID) == .success, observedPID == pid else { return nil }
-            AXUIElementSetMessagingTimeout(focused,0.05)
-            let role = label(focused,kAXRoleAttribute)
-            let window = element(attr(focused,kAXWindowAttribute)) ?? element(attr(app,kAXFocusedWindowAttribute))
-            var type = "", modal = false, controls:[String] = []
-            if let window {
-                AXUIElementSetMessagingTimeout(window,0.05)
-                type = label(window,kAXSubroleAttribute)
-                modal = attr(window,kAXModalAttribute) as? Bool == true
-                if includeLabels && !modal && !TrustedPolicy.sensitiveText(role) {
-                    var children:CFArray?
-                    if withinBudget(), AXUIElementCopyAttributeValues(window,kAXChildrenAttribute as CFString,0,10,&children) == .success,
-                       let list = children as? [AXUIElement] {
-                        for child in list.prefix(10) where withinBudget() {
-                            AXUIElementSetMessagingTimeout(child,0.05)
-                            let childRole = label(child,kAXRoleAttribute)
-                            guard ["AXButton","AXTab","AXCheckBox","AXRadioButton","AXPopUpButton"].contains(childRole) else { continue }
-                            let name = label(child,kAXTitleAttribute)
-                            if !name.isEmpty && !TrustedPolicy.sensitiveText(name) { controls.append(childRole + ": " + name) }
-                        }
-                    }
-                }
-            }
-            guard !Task.isCancelled, !role.isEmpty else { return nil }
-            return Self(focusedRole:role,windowType:type,modal:modal,controls:controls,elapsed:(ProcessInfo.processInfo.systemUptime-start)*1000)
-        }
-        return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
+    var nodes:[ControlRecord] = []
+    var started = ProcessInfo.processInfo.systemUptime
+    var windowTitle = ""
+    var windowBounds:CGRect?
+    var partial = true
+    static func read(pid:pid_t?,includeLabels:Bool) async -> Self? {
+        await AccessibilityEngine.read(pid:pid,includeLabels:includeLabels)
     }
 }
 

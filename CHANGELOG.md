@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5 — under validation
+
+Bounded native discovery, local window and control questions, incremental state, regional Vision OCR, overlap rejection, fresh control checks, switch verification, observation status, deferred editor creation, and provider interfaces. [Engineering report](ARCHITECTURE-2.5.md) · [Validation](TESTING-2.5.md).
+
 ## 2.4 — public update
 
 See [release notes](RELEASE-2.4.md) and [validation](TESTING-2.4.md). Adds opt-in persistent globally authorized ScreenCaptureKit sessions, a bounded fresh-frame buffer and adaptive change probe, structured native context, stream lifecycle recovery, and local timing/counter diagnostics. Default on-demand capture and picker fallback remain. Lighter compact startup, fixed-geometry interface chrome, single-pass Settings rows, deduplicated UI updates, and visible popup reuse during interruption. Adds a repeatable release-performance gate. No new dependency or bundle identity.

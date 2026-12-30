@@ -47,3 +47,7 @@ Optional screen change detection samples a coarse image locally. Captures and sc
 ## 2.4 native observation
 
 When Accessibility is authorized, a bounded native observation may supply the focused role, window type, modal state, and (with native context enabled) a small number of button/tab/control labels to the selected provider during a screen-enabled request. Field values are not read by this observation. The role-only exact local question does not require an image or a provider call. Latency and buffer counters are local and contain no pixels or labels.
+
+### 2.5 native context
+
+With the eye, native context and OS access enabled, local discovery can read window titles, accessible control labels, static text, states and geometry. It excludes editable field values from the discovery index. Local window and control answers can appear in the popup or be spoken. The provider can receive up to eight untrusted control hints, role and window type alongside the screenshot and optional OCR during a screen request. Sensitive-word filtering is incomplete. Screen images and OCR can contain sensitive data. Turn off the eye before handling private content. Screen records and OCR regions are transient and separate from saved preferences. Diagnostics use counts and timing, without a tree dump.

@@ -10,6 +10,16 @@ Vanta is a native macOS AI computer-use assistant powered by your own model API 
 
 Download the [latest public release](https://github.com/sulibomba8-svg/vanta/releases/latest) for Apple Silicon (arm64) or Intel (x86_64). Version 2.4 packages: [Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.4/Vanta-2.4-arm64.zip) · [Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.4/Vanta-2.4-x86_64.zip). Extract the ZIP and move Vanta.app to Applications. [All releases](https://github.com/sulibomba8-svg/vanta/releases). Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
+## Testing Vanta 2.5 from source
+
+[Engineering record](ARCHITECTURE-2.5.md) · [Validation and limitations](TESTING-2.5.md) · [Roadmap](ROADMAP.md)
+
+Build on macOS 14+ with Swift development tools using `bash build-macos.sh`. The ZIP in dist matches the build architecture. Keep only one installed copy in Applications. Use the stable links above for the current public app.
+
+In System Settings → Privacy & Security, enable Accessibility for native control discovery and authorized input. Enable Screen & System Audio Recording for global capture or use Select display for a scoped session. Microphone and Speech Recognition are separate voice permissions. Relaunch if macOS requests it. A new ad-hoc build can need renewed consent.
+
+Enable the eye and Settings → Vision → Use native app context and change detection. Try “Which window is active?” or “Where is the button "Play"?” The eye tooltip and expanded context line show observation activity. A missing native answer may use visual evidence and your configured provider. Disable screen text recognition to skip local OCR.
+
 ## Use Vanta 2.4
 
 - **Appearance:** choose from eleven themes and a custom accent, change island position, reply size and popup duration, or reduce popup motion. The original Midnight palette is the default. Appearance changes update the compact island, detached reply and themed Settings immediately.
@@ -55,7 +65,7 @@ Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. 
 
 ## Status
 
-**Current version — 2.4.** Persistent opt-in screen engine, bounded local frame buffer, native accessibility hints, latency diagnostics, screenshot fallback, lighter interface construction and lower-cost instruction replacement. See [2.4 release notes](RELEASE-2.4.md), [testing](TESTING-2.4.md), and [2.3 history](RELEASE-2.3.md).
+**Public version 2.4 · 2.5 under validation.** Persistent opt-in screen engine, bounded local frame buffer, native accessibility hints, latency diagnostics, screenshot fallback, lighter interface construction and lower-cost instruction replacement. See [2.4 release notes](RELEASE-2.4.md), [testing](TESTING-2.4.md), and [2.3 history](RELEASE-2.3.md).
 
 Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Version 1.3 added the in-app stable release checker. Version 1.4 adds the official glass icon and performance improvements. Version 1.5 adds the compact interface, intelligence and model diagnostics. Version 1.6 adds optional speech, automatic wake-phrase interruption, explicit memory, multi-display targeting, safer action observations and stricter response parsing. See [1.9 release notes](RELEASE-1.9.md), [1.9 testing](TESTING-1.9.md), [1.8 release notes](RELEASE-1.8.md), [1.8 testing](TESTING-1.8.md), [1.7 release notes](RELEASE-1.7.md), [1.7 testing](TESTING-1.7.md), and [1.6 release notes](RELEASE-1.6.md).
 
@@ -63,7 +73,7 @@ Voice input is **turn-based**, and compatible providers stream conversational re
 
 ## Project documentation
 
-- [Architecture and development roadmap (2.4–3.0)](ROADMAP.md)
+- [Development roadmap (2.5–3.5)](ROADMAP.md)
 
 - [Release performance requirements](CONTRIBUTING.md#mandatory-speed-gate-for-public-releases)
 - [Changelog](CHANGELOG.md)

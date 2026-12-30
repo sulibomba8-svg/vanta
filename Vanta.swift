@@ -542,7 +542,8 @@ final class FlippedSettingsView: NSView {
         let available = max(1,width-36)
         var y:CGFloat = 14
         for row in rows {
-            let intrinsic = row is NSStackView ? row.fittingSize : row.intrinsicContentSize
+            let wrapping = (row as? NSTextField).map { !$0.isEditable && $0.cell?.wraps == true } ?? false
+            let intrinsic = wrapping ? .zero : (row is NSStackView ? row.fittingSize : row.intrinsicContentSize)
             var w = wide.contains(ObjectIdentifier(row)) ? available : min(available,max(1,intrinsic.width))
             var h = max(18,intrinsic.height)
             if let field = row as? NSTextField, let cell = field.cell as? NSTextFieldCell, cell.wraps && !field.isEditable {
@@ -555,7 +556,8 @@ final class FlippedSettingsView: NSView {
             } else if row is NSControl {
                 h = max(h,22)
             }
-            row.frame = NSRect(x:18,y:y,width:w,height:ceil(h))
+            let rect = NSRect(x:18,y:y,width:w,height:ceil(h))
+            if row.frame != rect { row.frame = rect }
             y += ceil(h)+8
         }
         let size = NSSize(width:width,height:max(1,y+8))
@@ -592,10 +594,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private let status = NSTextField(labelWithString: "Ready")
     private let brand = NSTextField(labelWithString: "Vanta")
     private let dot = NSView()
-    private let detail = NSTextField(wrappingLabelWithString: "")
-    private let prompt = NSTextField()
-    private let sendButton = NSButton(), approveButton = NSButton(), rejectButton = NSButton()
-    private let reply = NSTextView()
+    private lazy var detail = NSTextField(wrappingLabelWithString: "")
+    private lazy var prompt = NSTextField()
+    private lazy var sendButton = NSButton()
+    private lazy var approveButton = NSButton()
+    private lazy var rejectButton = NSButton()
+    private lazy var reply = NSTextView()
     private lazy var endpoint = NSTextField()
     private lazy var model = NSComboBox(frame: .zero)
     private lazy var secret = NSSecureTextField()
@@ -610,7 +614,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private lazy var sizePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private lazy var durationPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private lazy var reduceMotionToggle = NSButton(checkboxWithTitle: "Reduce popup animation", target: nil, action: nil)
-    private let generalStatus = NSTextField(wrappingLabelWithString: "")
+    private lazy var generalStatus = NSTextField(wrappingLabelWithString: "")
     private lazy var recommendation = NSTextField(wrappingLabelWithString: "")
     private lazy var speedPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private lazy var rememberToggle = NSButton(checkboxWithTitle: "Remember conversation on this Mac", target: nil, action: nil)
@@ -644,13 +648,23 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private let liveScreenToggle = NSButton(checkboxWithTitle:"Keep a live local display session (opt-in)",target:nil,action:nil)
     private let liveRatePicker = NSPopUpButton(frame:.zero,pullsDown:false)
     private let screenEngine = ScreenEngine()
+    private let observations = ObservationCoordinator()
+    private var observationStatus = ""
+    private func observeNative(_ target:ScreenTarget,rich:Bool,fresh:Bool = false) async -> AccessibilityObservation? {
+        guard screenOn, AXIsProcessTrusted(), target.pid != ProcessInfo.processInfo.processIdentifier,
+              pickerFilter != nil ? pickerDisplayID == target.displayID : CGPreflightScreenCaptureAccess() else { return nil }
+        let value = await observations.observe(target,rich:rich,fresh:fresh)
+        guard screenOn, !Task.isCancelled, AXIsProcessTrusted(), target == currentTarget(),
+              pickerFilter != nil ? pickerDisplayID == target.displayID : CGPreflightScreenCaptureAccess() else { return nil }
+        return value
+    }
     private var screenHealthTask:Task<Void,Never>?
     private var screenTopologyObserver:NSObjectProtocol?
     private var screenSleepObserver:NSObjectProtocol?
     private var screenFocusObserver:NSObjectProtocol?
     private var screenInactiveObserver:NSObjectProtocol?
     private var screenMemoryPressure:DispatchSourceMemoryPressure?
-    private let liveStateLabel = NSTextField(wrappingLabelWithString:"On demand")
+    private lazy var liveStateLabel = NSTextField(wrappingLabelWithString:"On demand")
     private var screenPerformance = ScreenPerformance()
     private var liveScreen:Bool { liveScreenToggle.state == .on }
     private var liveFPS:Int { [4,8,12][max(0,min(2,liveRatePicker.indexOfSelectedItem))] }
@@ -685,6 +699,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
     }
     private func invalidateScreenTopology() {
+        observations.invalidate(); observationStatus = ""
         if busy || pending != nil { cancelWork() }
         if screenChecking { screenGeneration += 1; testCaptureTask?.cancel(); testCaptureTask = nil; screenChecking = false }
         screenEngine.stop(); screenCatalog = nil; frame = nil; lastCaptureOCR = nil
@@ -693,6 +708,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private let hybridToggle = NSButton(checkboxWithTitle:"Use native app context and change detection",target:nil,action:nil)
     private var hybrid:Bool { hybridToggle.state == .on }
     @objc private func switchHybrid() {
+        if screenOn && (busy || pending != nil) { cancelWork() }
+        observations.invalidate()
         UserDefaults.standard.set(hybrid,forKey:"hybrid22")
         frame = nil; lastCaptureOCR = nil
     }
@@ -703,13 +720,13 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             pulse.fromValue = 0.4; pulse.toValue = 1; pulse.duration = 0.14
             dot.layer?.add(pulse,forKey:"phase")
         }
-        stateLabel.stringValue = value.rawValue.capitalized
+        if expanded { stateLabel.stringValue = value.rawValue.capitalized }
     }
     private var requestScreenAllowed = false
     private var requiresReview = false
     private var acceptingVoiceDuringPlan = false
-    private let stateLabel = NSTextField(labelWithString: "")
-    private let cancelTaskButton = NSButton()
+    private lazy var stateLabel = NSTextField(labelWithString: "")
+    private lazy var cancelTaskButton = NSButton()
     private var voices: [String] = []
     private var voiceID = "", speechRateIndex = 1
     private lazy var synthesizer: AVSpeechSynthesizer = {
@@ -737,9 +754,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         prepTask = Task { _ = try? await AppLauncher.lookup(name) }
     }
     private var agent = AgentSession()
-    private let pauseButton = NSButton()
-    private let progressLine = NSTextField(labelWithString: "Ready")
-    private let timeline = NSTextField(wrappingLabelWithString: "")
+    private lazy var pauseButton = NSButton()
+    private lazy var progressLine = NSTextField(labelWithString: "Ready")
+    private lazy var timeline = NSTextField(wrappingLabelWithString: "")
     private let autoRoute = NSButton(checkboxWithTitle: "Fast mode · use fastest measured stable model on this provider", target:nil, action:nil)
     private var recognizedAt = Date.distantPast
     private var background: Task<Void,Never>?
@@ -753,7 +770,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     #endif
     private var activeModel: ModelConfig?
     private var navButtons: [NSButton] = []
-    private var lastCaptureOCR: (Data, String)?
+    private var lastCaptureOCR: VisualIndex?
     private var eventHistory: [String] = []
     private let keepEvents = NSButton(checkboxWithTitle: "Keep last 20 app changes in this session", target:nil, action:nil)
     private let proactive = NSButton(checkboxWithTitle: "Suggest recovery when tasks stall", target:nil, action:nil)
@@ -763,7 +780,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var activeProject = ""
     private var taskProject = ""
     private var voiceStarted = Date.distantPast
-    private let diagnostics = NSTextField(wrappingLabelWithString:"")
+    private lazy var diagnostics = NSTextField(wrappingLabelWithString:"")
     private var previousResourceSample: (TimeInterval,TimeInterval)?
     @objc private func sampleResources() {
         var usage = rusage()
@@ -774,9 +791,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if let (last,prior) = previousResourceSample, now > last + 0.1 {
             value += String(format:"\nAverage CPU since sample %.1f%%",100*(cpu-prior)/(now-last))
         }
-        previousResourceSample = (now,cpu); diagnostics.stringValue = value + "\n" + screenEngine.diagnostics + "\n" + screenPerformance.summary
+        previousResourceSample = (now,cpu); diagnostics.stringValue = value + "\n" + screenEngine.diagnostics + "\n" + screenPerformance.summary + "\nNative reads \(observations.reads) · cache hits \(observations.hits)"
     }
-    private let contextLabel = NSTextField(wrappingLabelWithString: "Screen off")
+    private lazy var contextLabel = NSTextField(wrappingLabelWithString: "Screen off")
     private var lastActionSignature = ""
     private var plannedAXSignature: String?
     private var lastUnchanged = false
@@ -801,6 +818,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var focusEpoch = 0
     private var movement:CGFloat = 0
     private func endObservation() {
+        observations.invalidate(); observationStatus = ""
         overlay.clear()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor); self.inputMonitor = nil }
         if let appMonitor { NSWorkspace.shared.notificationCenter.removeObserver(appMonitor); self.appMonitor = nil }
@@ -1077,7 +1095,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         screenFocusObserver = NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let key = self.screenEngine.key else { return }
+                guard let self else { return }
+                self.observations.invalidate(); self.observationStatus = ""
+                guard let key = self.screenEngine.key else { return }
                 if self.currentTarget().displayID != key.display { self.invalidateScreenTopology() }
             }
         }
@@ -1089,6 +1109,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             Task { @MainActor in
                 guard let self else { return }
                 if self.screenEngine.key != nil && (self.busy || self.pending != nil) { self.cancelWork() }
+                self.observations.invalidate(); self.observationStatus = ""
                 self.screenEngine.suspendForMemoryPressure()
                 self.frame = nil; self.lastCaptureOCR = nil; self.screenCatalog = nil
                 self.refreshControls()
@@ -1315,6 +1336,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func buildExpandedArea() {
         guard !expandedBuilt else { return }
         expandedBuilt = true
+        prompt.textColor = ink
+        sendButton.contentTintColor = accent
+        progressLine.textColor = accent
+        renderTimeline()
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = muted
         contextLabel.textColor = muted
@@ -1434,8 +1459,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         let compact = String(clean.prefix(430))
-        toastText.stringValue = compact + (clean.count > compact.count ? "…" : "")
-        let measured = (toastText.stringValue as NSString).boundingRect(with: NSSize(width: 342, height: 1000),
+        let display = compact + (clean.utf8.count > compact.utf8.count ? "…" : "")
+        if toastText.stringValue != display { toastText.stringValue = display }
+        let measured = (display as NSString).boundingRect(with: NSSize(width: 342, height: 1000),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: toastText.font ?? NSFont.systemFont(ofSize: 13)])
         let height = min(158, max(44, ceil(measured.height) + 22))
         let end = toastFrame(height: height)
@@ -1508,13 +1534,15 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if content.appearance?.name != appearanceName { content.appearance = NSAppearance(named:appearanceName) }
         content.layer?.backgroundColor = ThemePalette.color(theme.palette.background).cgColor
         content.layer?.borderColor = ink.withAlphaComponent(0.18).cgColor
-        progressLine.textColor = accent; if settingsBuilt { accentWell.color = accent }
+        if expandedBuilt { progressLine.textColor = accent }; if settingsBuilt { accentWell.color = accent }
         brand.textColor = ink
         status.textColor = muted
+        if expandedBuilt {
         detail.textColor = muted
         reply.textColor = ink
         if reply.font?.pointSize != replySize { reply.font = .systemFont(ofSize:replySize) }
         prompt.textColor = ink
+        }
         dot.layer?.backgroundColor = (busy || recording ? accent : muted.withAlphaComponent(0.55)).cgColor
         if toastBuilt {
             if toastPanel.contentView?.appearance?.name != appearanceName { toastPanel.contentView?.appearance = NSAppearance(named:appearanceName) }
@@ -1525,12 +1553,13 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         stopButton.contentTintColor = ink
         expandButton.contentTintColor = ink
-        sendButton.contentTintColor = accent
+        if expandedBuilt { sendButton.contentTintColor = accent }
         if settingsBuilt && settings.isVisible { styleSettings() }
         refreshControls(force:true)
     }
 
-    private func styleSettings() {
+    private var lastSelectedTab:Int?
+    private func styleSettings(navigating:Bool = false) {
         let appearanceName:NSAppearance.Name = theme.palette.dark ? .darkAqua : .aqua
         if settings.appearance?.name != appearanceName { settings.appearance = NSAppearance(named:appearanceName) }
         let background = ThemePalette.color(theme.palette.background)
@@ -1541,10 +1570,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         settings.contentView?.layer?.backgroundColor = background.cgColor
         if let item = settingsTabs.selectedTabViewItem {
             let index = settingsTabs.indexOfTabViewItem(item)
-            for b in navButtons {
+            for b in navButtons where !navigating || lastSelectedTab == nil || b.tag == index || b.tag == lastSelectedTab {
                 b.contentTintColor = b.tag == index ? highlight : secondary
                 b.layer?.backgroundColor = b.tag == index ? selection : NSColor.clear.cgColor
             }
+            lastSelectedTab = index
         }
         func style(_ view: NSView) {
             if let field = view as? NSTextField {
@@ -1583,7 +1613,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let index = sender.tag
         if index == 3 { loadVoices() }
         if index == 8 { sampleResources(); renderTimeline(force:true) }
-        if settingsTabs.tabViewItems.indices.contains(index) { settingsTabs.selectTabViewItem(at: index); styleSettings() }
+        if settingsTabs.tabViewItems.indices.contains(index) { settingsTabs.selectTabViewItem(at: index); styleSettings(navigating:true) }
     }
 
     private func updateAppearanceControls() {
@@ -1868,7 +1898,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard expanded != value else { return }
         if value { buildExpandedArea() }
         expanded = value
-        if value { hideToast(immediate: true) }
+        if value { hideToast(immediate: true); renderTimeline(); refreshControls(force:true) }
         expandedArea.isHidden = !value
         islandLabels.isHidden = !value
         let old = panel.frame
@@ -1891,9 +1921,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         renderTimeline()
     }
     private func renderTimeline(force:Bool = false) {
-        if force || (settingsBuilt && settings.isVisible) || agent.events.isEmpty {
+        if force || (settingsBuilt && settings.isVisible) || (settingsBuilt && agent.events.isEmpty) {
             timeline.stringValue = ([agent.summary] + agent.events.suffix(12)).joined(separator:"\n")
         }
+        guard expandedBuilt && expanded else { return }
         progressLine.stringValue = agent.paused != nil ? "Paused" : (agent.events.last ?? "Ready")
         progressLine.toolTip = agent.current?.goal ?? agent.paused?.goal
     }
@@ -2187,9 +2218,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let micLabel = activeUtterance != nil ? "Interrupt speech" : (voiceOn ? (pushToTalk ? "Send voice message" : "Stop live voice") : "Start live voice")
         let localStatus = screenEngine.status
         let liveStatus = liveScreen && pickerFilter == nil ? (localStatus == "On demand" ? "Live · ready" : localStatus) : "On demand"
-        let liveDetail = screenOn ? liveStatus : "Screen off"
-        let context = pickerSelecting ? "Select a display in macOS" : (screenOn ? (frame.map { "Screen · " + $0.target.appName + " · " + liveStatus } ?? "Screen enabled · " + liveStatus) : (screenFailure ?? (screenWanted ? "Select display to resume" : "Screen off")))
-        let screenLabel = screenOn ? "Disable screen context · " + liveStatus : "Enable screen context"
+        let liveDetail = screenOn ? (observationStatus.isEmpty ? liveStatus : observationStatus+" · "+liveStatus) : "Screen off"
+        let context = screenOn && !observationStatus.isEmpty ? observationStatus : pickerSelecting ? "Select a display in macOS" : (screenOn ? (frame.map { "Screen · " + $0.target.appName + " · " + liveStatus } ?? "Screen enabled · " + liveStatus) : (screenFailure ?? (screenWanted ? "Select display to resume" : "Screen off")))
+        let screenLabel = screenOn ? "Disable screen context · " + liveDetail : "Enable screen context"
         let screenSymbol = screenOn ? (localStatus == "Live · local" ? "eye.circle.fill" : "eye.fill") : "eye.slash"
         let state = ControlState(mic:micLabel,context:context,live:liveDetail,phase:clock.phase.rawValue.capitalized,screen:screenLabel,screenSymbol:screenSymbol,
             voice:voiceOn,screenOn:screenOn,trusted:trustedMode,canTrust:trustedMode || (!busy && pending == nil && trustContext == nil),
@@ -2198,16 +2229,18 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard force || lastControls != state || mic.toolTip != micLabel || screen.toolTip != screenLabel else { return }
         lastControls = state
         icon(mic,symbol:voiceOn ? "mic.fill" : "mic",label:micLabel,action:#selector(toggleVoice))
-        if liveStateLabel.stringValue != liveDetail { liveStateLabel.stringValue = liveDetail }
-        if contextLabel.stringValue != context { contextLabel.stringValue = context }
+        if settingsBuilt && liveStateLabel.stringValue != liveDetail { liveStateLabel.stringValue = liveDetail }
+        if expandedBuilt && contextLabel.stringValue != context { contextLabel.stringValue = context }
         settingsButton.contentTintColor = muted
+        if expandedBuilt {
         if stateLabel.stringValue != state.phase { stateLabel.stringValue = state.phase }
         let title = state.paused ? "Resume" : "Pause"
         if pauseButton.title != title { pauseButton.title = title }
         pauseButton.isEnabled = state.canCancel
         cancelTaskButton.isEnabled = pauseButton.isEnabled
+        }
         mic.contentTintColor = voiceOn ? accent : muted
-        icon(screen, symbol: screenOn ? (localStatus == "Live · local" ? "eye.circle.fill" : "eye.fill") : "eye.slash", label: screenOn ? "Disable screen context · " + liveStatus : "Enable screen context", action: #selector(toggleScreen))
+        icon(screen, symbol: screenOn ? (localStatus == "Live · local" ? "eye.circle.fill" : "eye.fill") : "eye.slash", label: screenLabel, action: #selector(toggleScreen))
         screen.contentTintColor = screenOn ? accent : muted
         icon(trustButton, symbol: trustedMode ? "checkmark.shield.fill" : "shield", label: trustedMode ? "Disable Trusted Mode" : "Enable Trusted Mode", action: #selector(toggleTrustedMode))
         trustButton.contentTintColor = trustedMode ? accent : muted
@@ -2215,6 +2248,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         trustMenuItem?.state = trustedMode ? .on : .off
         trustMenuItem?.isEnabled = trustButton.isEnabled
         stopButton.isEnabled = state.canStop
+        guard expandedBuilt else { return }
         sendButton.isEnabled = true
         prompt.placeholderString = busy || pending != nil ? "Replace current task…" : "Ask or give a command…"
         approveButton.isEnabled = pending != nil && !busy
@@ -2350,21 +2384,6 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         refreshControls()
     }
 
-    private func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
-    }
-
-    private func axString(_ element: AXUIElement, _ name: String) -> String {
-        axAttribute(element, name) as? String ?? ""
-    }
-
-    private func axElement(_ value: CFTypeRef?) -> AXUIElement? {
-        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
     private func trustedCanExecute(_ action: Action, captured: ScreenFrame?) -> Bool {
         guard trustedMode, !TrustedPolicy.sensitiveText(actionGoal) else { return false }
         if action.type == "open_app" {
@@ -2393,22 +2412,22 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             let result = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found)
             target = result == .success ? found : nil
         } else {
-            target = axElement(axAttribute(app, kAXFocusedUIElementAttribute))
+            target = AccessibilityEngine.element(AccessibilityEngine.axAttribute(app, kAXFocusedUIElementAttribute))
         }
         guard let target else { return false }
         var pid: pid_t = 0
         guard AXUIElementGetPid(target, &pid) == .success, pid == front.processIdentifier else { return false }
-        let role = axString(target, kAXRoleAttribute)
-        let title = axString(target, kAXTitleAttribute)
-        let label = title.isEmpty ? axString(target, kAXDescriptionAttribute) : title
-        var context = [axString(target, kAXSubroleAttribute), axString(target, kAXHelpAttribute),
-                       axString(target, kAXIdentifierAttribute), axString(target, kAXDescriptionAttribute)]
-        var parent = axElement(axAttribute(target, kAXParentAttribute))
+        let role = AccessibilityEngine.axString(target, kAXRoleAttribute)
+        let title = AccessibilityEngine.axString(target, kAXTitleAttribute)
+        let label = title.isEmpty ? AccessibilityEngine.axString(target, kAXDescriptionAttribute) : title
+        var context = [AccessibilityEngine.axString(target, kAXSubroleAttribute), AccessibilityEngine.axString(target, kAXHelpAttribute),
+                       AccessibilityEngine.axString(target, kAXIdentifierAttribute), AccessibilityEngine.axString(target, kAXDescriptionAttribute)]
+        var parent = AccessibilityEngine.element(AccessibilityEngine.axAttribute(target, kAXParentAttribute))
         for _ in 0..<4 {
             guard let element = parent else { break }
-            context += [axString(element, kAXTitleAttribute), axString(element, kAXDescriptionAttribute),
-                        axString(element, kAXSubroleAttribute)]
-            parent = axElement(axAttribute(element, kAXParentAttribute))
+            context += [AccessibilityEngine.axString(element, kAXTitleAttribute), AccessibilityEngine.axString(element, kAXDescriptionAttribute),
+                        AccessibilityEngine.axString(element, kAXSubroleAttribute)]
+            parent = AccessibilityEngine.element(AccessibilityEngine.axAttribute(element, kAXParentAttribute))
         }
         return TrustedPolicy.permits(action, appID: id, role: role, label: label,
                                      context: context.joined(separator: " "), goal: actionGoal)
@@ -2684,15 +2703,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let streamKey = config.url.absoluteString + "|" + config.model
         let partial = nonStreamingModels.contains(streamKey) ? nil : onPartial
         r.setValue(partial == nil ? "application/json" : "text/event-stream", forHTTPHeaderField: "Accept")
-        var body: [String: Any] = ["model": config.model,
-            "messages": messages, "temperature": 0.2, "max_tokens": maxTokens, "stream": false]
-        if config.url.host == "integrate.api.nvidia.com", config.model == ModelConfig.defaultModel {
-            let budget = [256, 1024, 3072][mode]
-            body["reasoning_budget"] = budget
-            body["max_tokens"] = maxTokens + budget
-        } else if config.url.host == "api.groq.com", config.model == "qwen/qwen3.8-27b" {
-            body["reasoning_effort"] = ["none", "low", "high"][mode]
-        }
+        var body = ChatAdapter.body(config:config,messages:messages,mode:mode,maxTokens:maxTokens)
         try Task.checkCancellation()
         if let onPartial = partial {
             body["stream"] = true
@@ -2830,7 +2841,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let preview = compact + (text.utf8.count > compact.utf8.count ? "…" : "")
         guard toastText.stringValue != preview || !toastPanel.isVisible else { return }
         toastText.stringValue = preview
-        let measured = (toastText.stringValue as NSString).boundingRect(with: NSSize(width: 342, height: 1000),
+        let measured = (preview as NSString).boundingRect(with: NSSize(width: 342, height: 1000),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: toastText.font ?? NSFont.systemFont(ofSize: 13)])
         toastPanel.setFrame(toastFrame(height: min(158, max(44, ceil(measured.height) + 22))), display: true)
         toastPanel.alphaValue = 1
@@ -3339,7 +3350,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func currentFrame(maxAge: TimeInterval) async throws -> ScreenFrame {
         guard screenOn else { throw ScreenCaptureIssue.permission }
         let target = currentTarget()
-        if maxAge > 0, let frame, Date().timeIntervalSince(frame.capturedAt) <= (liveScreen ? min(maxAge,0.2) : maxAge),
+        if maxAge > 0, let frame, Date().timeIntervalSince(frame.capturedAt) >= 0, Date().timeIntervalSince(frame.capturedAt) <= (liveScreen ? min(maxAge,0.2) : maxAge),
            frame.target == target, frame.bounds == CGDisplayBounds(frame.displayID),
            pickerFilter != nil || CGPreflightScreenCaptureAccess() { return frame }
         let token = screenGeneration
@@ -3353,7 +3364,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             guard screenOn, token == screenGeneration else { throw CancellationError() }
             let start = Date()
             let maskBeforeCapture = pickerFilter != nil ? ownScreenRects() : []
-            async let native = AccessibilityObservation.read(pid:target.pid,includeLabels:hybrid)
+            observationStatus = target.appName + " · Analyzing screen"
+            refreshControls()
+            async let native = observeNative(target,rich:hybrid,fresh:frame != nil)
             let image = try await ObservationEngine.next(self,target:target,mode:reasoningMode)
             let capturedAt = Date()
             let captureTime = Date().timeIntervalSince(start)*1000
@@ -3365,7 +3378,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             // windows before OCR/encoding rather than changing the granted filter.
             let ownWindows = pickerFilter != nil ? maskBeforeCapture + ownScreenRects() : []
             let bounds = CGDisplayBounds(target.displayID)
-            let reusable = lastCaptureOCR
+            let reusable = frame?.target == target ? lastCaptureOCR : nil
             let processingStart = ProcessInfo.processInfo.systemUptime
             let processed = try await ObservationEngine.inspect(image,bounds:bounds,ownWindows:ownWindows,quality:quality,useOCR:useOCR,reusable:reusable,track:hybrid || liveScreen)
             let processingTime = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
@@ -3373,9 +3386,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
             try Task.checkCancellation()
             guard token == screenGeneration, screenOn else { throw CancellationError() }
+            observationStatus = target.appName + (processed.index.failed ? " · OCR unavailable" : accessibility == nil ? " · Visual fallback" : " · Accessibility + visual")
             let jpeg = processed.jpeg
             guard target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
-            if useOCR { lastCaptureOCR = (jpeg,processed.text) }
+            if useOCR { lastCaptureOCR = processed.index }
             let fingerprint = processed.fingerprint
             let change = frame?.target == target ? processed.regions?.change(from:frame?.regions) : nil
             if keepEvents.state == .on {
@@ -3400,6 +3414,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         } catch is CancellationError { throw CancellationError() }
         catch {
             guard token == screenGeneration else { throw CancellationError() }
+            observationStatus = ""
             let message = screenAccessMessage(error)
             if ScreenCaptureIssue.isPermission(error) || (pickerFilter != nil && (error as NSError).domain == SCStreamErrorDomain && [-3817, -3821].contains((error as NSError).code)) { preferPickerRecovery = true; disableScreen(); screenFailure = message }
             generalStatus.stringValue = message
@@ -3493,20 +3508,36 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 return
             }
         }
-        if hybrid && requestScreenAllowed && ObservationEngine.focusedRoleQuestion(text) {
+        if hybrid && requestScreenAllowed, let question = LocalQuestion.parse(text) {
             let target = currentTarget()
-            if target.pid != nil, pickerFilter != nil ? pickerDisplayID == target.displayID : CGPreflightScreenCaptureAccess() {
-                work = Task {
-                    let observed = await AccessibilityObservation.read(pid:target.pid,includeLabels:false)
-                    guard token == generation, !Task.isCancelled else { return }
-                    if let observed, screenOn, currentTarget() == target,
-                       pickerFilter != nil ? pickerDisplayID == target.displayID : CGPreflightScreenCaptureAccess() {
-                        recordActivity("Native control role · no image or provider")
-                        deliver("Focused control · " + observed.focusedRole)
-                    } else { startModel(token) }
+            observationStatus = target.appName + " · Checking Accessibility"
+            refreshControls()
+            work = Task {
+                let observed = await observeNative(target,rich:true)
+                guard token == generation, !Task.isCancelled else { return }
+                guard screenOn, target == currentTarget() else { finishError("Window changed. Ask again."); return }
+                if let answer = question.answer(observed,target:target) {
+                    recordActivity("Accessibility · local answer")
+                    deliver(answer); return
                 }
-                return
+                if case .named(_,let name) = question, screenOCR, reasoningMode != 0 {
+                    do {
+                        let sample = try await currentFrame(maxAge:0)
+                        guard token == generation, !Task.isCancelled else { return }
+                        guard sample.target == target, target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
+                        let result = ElementResolver.resolve([],role:nil,name:name,age:Date().timeIntervalSince(sample.capturedAt),visual:lastCaptureOCR?.labels ?? [])
+                        switch result {
+                        case .visual(let label):
+                            recordActivity("Local OCR · text location only")
+                            deliver("Matching text · "+LocalQuestion.location(label.rect.midX,label.rect.midY)+" of the display. Control type unverified."); return
+                        case .ambiguous: deliver("Several matching labels are visible. Which one do you mean?"); return
+                        default: break
+                        }
+                    } catch { if token == generation { finishError(error.localizedDescription) }; return }
+                }
+                startModel(token)
             }
+            return
         }
         // Explicit exact-name quits request the application's normal termination
         // procedure (including any save dialogs). Never force quit.
@@ -3618,7 +3649,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     if let area = captured.change, area.width * area.height < 0.65 {
                         input += String(format:"\nCoarse visual change near %.0f%% across, %.0f%% down. Inspect this region first. This is not proof of success.",area.midX*100,area.midY*100)
                     }
-                    if let accessibility = captured.accessibility {
+                    if let accessibility = captured.accessibility, AXIsProcessTrusted(), ProcessInfo.processInfo.systemUptime-accessibility.started < 1 {
                         input += accessibility.prompt
                         recordActivity(String(format:"Native context · %.0f ms · %d controls",accessibility.elapsed,accessibility.controls.count))
                     }
@@ -3705,7 +3736,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     finishError("The previous event did not produce a visible change. Stopped instead of repeating it."); return
                 }
                 recordActivity("Proposed: " + action.type)
-                plannedAXSignature = captured.flatMap { targetSignature(action, frame: $0) }
+                if action.type != "open_app", let captured {
+                    _ = try resolvedControl(action,captured:captured,metadata:captured.accessibility)
+                    let signature = await targetSignature(action,frame:captured)
+                    guard token == generation, !Task.isCancelled, screenOn, currentTarget() == captured.target else { throw ScreenCaptureIssue.targetChanged }
+                    plannedAXSignature = signature
+                } else { plannedAXSignature = nil }
                 if action.type != "open_app", plannedAXSignature == nil {
                     finishError("Could not identify the accessibility target. Enable Accessibility and refocus the intended app."); return
                 }
@@ -3741,11 +3777,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard action.type == "type", let pid, let text = action.text, AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app,0.12)
-        guard let field = axElement(axAttribute(app,kAXFocusedUIElementAttribute)),
-              ["AXTextField","AXTextArea"].contains(axString(field,kAXRoleAttribute)),
-              !axString(field,kAXSubroleAttribute).lowercased().contains("secure"),
-              let value = axAttribute(field,kAXValueAttribute) as? String, value.utf16.count < 8192,
-              let raw = axAttribute(field,kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        guard let field = AccessibilityEngine.element(AccessibilityEngine.axAttribute(app,kAXFocusedUIElementAttribute)),
+              ["AXTextField","AXTextArea"].contains(AccessibilityEngine.axString(field,kAXRoleAttribute)),
+              !AccessibilityEngine.axString(field,kAXSubroleAttribute).lowercased().contains("secure"),
+              let value = AccessibilityEngine.axAttribute(field,kAXValueAttribute) as? String, value.utf16.count < 8192,
+              let raw = AccessibilityEngine.axAttribute(field,kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var r = CFRange()
         guard AXValueGetValue(raw as! AXValue,.cfRange,&r), r.location >= 0, r.length >= 0,
               r.location <= value.utf16.count, r.length <= value.utf16.count - r.location else { return nil }
@@ -3767,6 +3803,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         work = Task {
             do {
                 var expectedText: (AXUIElement,String)?
+                var toggle:ControlRecord?
                 try Task.checkCancellation()
                 guard token == generation else { return }
                 await Task.yield()
@@ -3802,13 +3839,25 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     }
                     guard token == generation, screenOn, !automatic || trustedMode else { return }
                     guard AXIsProcessTrusted() else { throw VantaError(message: "Enable Accessibility permission in Settings.") }
-                    guard Date().timeIntervalSince(captured.capturedAt) < 45,
+                    guard Date().timeIntervalSince(captured.capturedAt) >= 0, Date().timeIntervalSince(captured.capturedAt) < 45,
                           captured.target == currentTarget(), captured.bounds == CGDisplayBounds(captured.displayID),
                           let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                           front != ProcessInfo.processInfo.processIdentifier, front == captured.targetPID else {
                         throw VantaError(message: "The target window or display changed. Ask again before acting.")
                     }
-                    guard let expected = plannedAXSignature, expected == targetSignature(action, frame: captured) else {
+                    if let original = try resolvedControl(action,captured:captured,metadata:captured.accessibility) {
+                        let latest = await observeNative(captured.target,rich:true,fresh:true)
+                        guard token == generation, !Task.isCancelled, screenOn, !automatic || trustedMode else { return }
+                        guard let current = try resolvedControl(action,captured:captured,metadata:latest),
+                              ElementResolver.sameControl(original,current), original.value == current.value,
+                              original.selected == current.selected, currentTarget() == captured.target else {
+                            throw VantaError(message:"Control moved or changed. Ask again.")
+                        }
+                        if action.type == "click" && ["AXCheckBox","AXSwitch"].contains(current.role) { toggle = current }
+                    }
+                    let latestSignature = await targetSignature(action,frame:captured)
+                    guard token == generation, !Task.isCancelled, screenOn, !automatic || trustedMode else { return }
+                    guard AXIsProcessTrusted(), currentTarget() == captured.target, NSWorkspace.shared.frontmostApplication?.processIdentifier == captured.targetPID, let expected = plannedAXSignature, expected == latestSignature else {
                         throw VantaError(message: "The accessibility target changed. No input was dispatched.")
                     }
                     try Task.checkCancellation()
@@ -3817,8 +3866,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     guard !recording || (lastPartial.isEmpty && !audioActive) else {
                         agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
                     }
-                    phase(.executing); agent.dispatched(action.type)
+                    phase(.executing)
                     try await execute(action, bounds: captured.bounds, token:token)
+                    guard token == generation else { return }
+                    agent.dispatched(action.type)
+                    agent.log("Dispatch completed · awaiting evidence")
                     previousAction = "Action dispatched: " + action.type + " (effect not yet verified)"
                     lastActionSignature = action.description
                     recordActivity(previousAction)
@@ -3837,7 +3889,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                                 throw VantaError(message:"Focus moved. Check the target before retrying.")
                             }
                             if let (field,expected) = expectedText {
-                                confirmed = (axAttribute(field,kAXValueAttribute) as? String) == expected
+                                confirmed = (AccessibilityEngine.axAttribute(field,kAXValueAttribute) as? String) == expected
                             } else if let x = action.x, let y = action.y, let pos = CGEvent(source:nil)?.location {
                                 let dx = pos.x - captured.bounds.minX - (captured.bounds.width - 1)*x/1000
                                 let dy = pos.y - captured.bounds.minY - (captured.bounds.height - 1)*y/1000
@@ -3852,19 +3904,24 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                             throw VantaError(message:"Focus moved to another app or display. Stopped before sending another frame.")
                         }
                         changed = observed.fingerprint != captured.fingerprint || observed.target != captured.target
+                        if let toggle, observed.target == captured.target,
+                           let after = try resolvedControl(action,captured:observed,metadata:observed.accessibility) {
+                            confirmed = ElementResolver.toggled(toggle,after)
+                        }
                         if let (field,expected) = expectedText {
-                            confirmed = (axAttribute(field,kAXValueAttribute) as? String) == expected
+                            confirmed = (AccessibilityEngine.axAttribute(field,kAXValueAttribute) as? String) == expected
                         } else if action.type == "move", let x = action.x, let y = action.y, let pos = CGEvent(source:nil)?.location {
                             confirmed = abs(pos.x - captured.bounds.minX - (captured.bounds.width - 1)*x/1000) <= 2 &&
                                         abs(pos.y - captured.bounds.minY - (captured.bounds.height - 1)*y/1000) <= 2
                         }
                         if confirmed || changed { noteEffect(confirmed ? "native state" : "screen changed, outcome unknown") }
-                        if confirmed || (changed && expectedText == nil) { break }
+                        if confirmed || (changed && expectedText == nil && toggle == nil) { break }
                     }
                     lastUnchanged = !changed
                     previousAction = changed ? "Visible change detected. Outcome unverified." : "No visible effect after three checks. Do not repeat input."
                     if confirmed { previousAction = "Verified " + action.type + " against native state."; lastUnchanged = false }
                     agent.observe(previousAction,verified:confirmed)
+                    if toggle != nil && !confirmed { throw VantaError(message:"Could not verify the switch state. Check it before trying again.") }
                     if expectedText != nil && !confirmed {
                         throw VantaError(message:"Text change could not be confirmed. Check the field before trying again.")
                     }
@@ -3894,33 +3951,22 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     @objc private func reject() { pending = nil; cancelWork(); deliver("Action rejected. Nothing was executed.") }
 
-    private func targetSignature(_ action: Action, frame: ScreenFrame) -> String? {
-        guard AXIsProcessTrusted(), let pid = frame.targetPID else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.35)
-        var target: AXUIElement?
-        if let x = action.x, let y = action.y {
-            let point = CGPoint(x: frame.bounds.minX + (frame.bounds.width - 1) * x / 1000,
-                                y: frame.bounds.minY + (frame.bounds.height - 1) * y / 1000)
-            let system = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(system, 0.35)
-            _ = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &target)
-        } else { target = axElement(axAttribute(app, kAXFocusedUIElementAttribute)) }
-        guard let target else { return nil }
-        var observedPID: pid_t = 0
-        guard AXUIElementGetPid(target, &observedPID) == .success, observedPID == pid else { return nil }
-        var parts = [axString(target, kAXRoleAttribute), axString(target, kAXSubroleAttribute),
-                     axString(target, kAXTitleAttribute), axString(target, kAXDescriptionAttribute),
-                     axString(target, kAXIdentifierAttribute)]
-        guard !parts[0].isEmpty else { return nil }
-        if let parent = axElement(axAttribute(target, kAXParentAttribute)) {
-            parts += [axString(parent, kAXRoleAttribute), axString(parent, kAXTitleAttribute)]
+    private func resolvedControl(_ action:Action,captured:ScreenFrame,metadata:AccessibilityObservation?) throws -> ControlRecord? {
+        guard ["click","double_click"].contains(action.type) else { return nil }
+        switch ElementResolver.point(action,bounds:captured.bounds,nodes:metadata?.nodes ?? []) {
+        case .ambiguous: throw VantaError(message:"Overlapping controls. Clarify the target before acting.")
+        case .native(let node):
+            guard node.enabled != false else { throw VantaError(message:"That control is disabled.") }
+            return node
+        default: return nil
         }
-        if let window = axElement(axAttribute(target,kAXWindowAttribute)) {
-            parts.append(axString(window,kAXSubroleAttribute))
-            parts.append((axAttribute(window,kAXModalAttribute) as? Bool) == true ? "modal" : "regular")
-        }
-        return parts.joined(separator: "|")
+    }
+
+    private func targetSignature(_ action:Action,frame:ScreenFrame) async -> String? {
+        guard let pid = frame.targetPID else { return nil }
+        let bounds = frame.bounds
+        let worker = Task.detached(priority:.userInitiated) { AccessibilityEngine.signature(action,pid:pid,bounds:bounds) }
+        return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
     }
 
     private func execute(_ action: Action, bounds: CGRect, token:Int) async throws {
@@ -3942,15 +3988,17 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             let system = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(system, 0.35)
             _ = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &target)
-        } else { target = axElement(axAttribute(app, kAXFocusedUIElementAttribute)) }
+        } else { target = AccessibilityEngine.element(AccessibilityEngine.axAttribute(app, kAXFocusedUIElementAttribute)) }
         guard let target else { throw VantaError(message: "Accessibility target unavailable.") }
+        AXUIElementSetMessagingTimeout(target,0.06)
         var targetPID: pid_t = 0
         guard AXUIElementGetPid(target, &targetPID) == .success, targetPID == front.processIdentifier else {
             throw VantaError(message: "Accessibility target belongs to another app.")
         }
-        let role = axString(target, kAXRoleAttribute)
-        let label = axString(target, kAXTitleAttribute) + " " + axString(target, kAXDescriptionAttribute)
-        let subrole = axString(target, kAXSubroleAttribute)
+        guard AccessibilityEngine.axAttribute(target,kAXEnabledAttribute) as? Bool != false else { throw VantaError(message:"Target is disabled.") }
+        let role = AccessibilityEngine.axString(target, kAXRoleAttribute)
+        let label = AccessibilityEngine.axString(target, kAXTitleAttribute) + " " + AccessibilityEngine.axString(target, kAXDescriptionAttribute)
+        let subrole = AccessibilityEngine.axString(target, kAXSubroleAttribute)
         guard !TrustedPolicy.sensitiveText(label), !role.lowercased().contains("secure"), !subrole.lowercased().contains("secure") else {
             throw VantaError(message: "Sensitive accessibility target blocked.")
         }
@@ -3985,7 +4033,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     await Task.yield()
                     try Task.checkCancellation()
                     guard token == generation, screenOn, NSWorkspace.shared.frontmostApplication?.processIdentifier == front.processIdentifier,
-                          let current = axElement(axAttribute(app,kAXFocusedUIElementAttribute)), CFEqual(current,target) else {
+                          let current = AccessibilityEngine.element(AccessibilityEngine.axAttribute(app,kAXFocusedUIElementAttribute)), CFEqual(current,target) else {
                         throw VantaError(message:"Typing stopped because focus changed.")
                     }
                 }
@@ -4084,7 +4132,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if !keepToast { hideToast(immediate:true) }
         renderTimeline()
         acceptingVoiceDuringPlan = false
-        if !keepVoice { if activeUtterance != nil || spokenLead != nil { stopVoiceOutput() }; stopRecording() }
+        if !keepVoice {
+            if activeUtterance != nil || spokenLead != nil { stopVoiceOutput() }
+            if voiceOn || recording || tapInstalled || recognition != nil || voiceRestart != nil || prepTask != nil || micWatch != nil || silenceTask != nil || listenTimeout != nil || !lastPartial.isEmpty || audioActive { stopRecording() }
+        }
         generation += 1
         work?.cancel(); work = nil
         if captureTask != nil { screenGeneration += 1; captureTask?.cancel(); captureTask = nil; frame = nil }
