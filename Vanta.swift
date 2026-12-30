@@ -562,7 +562,7 @@ struct ScreenFrame {
     let fingerprint: Data
     let regions: RegionMap?
     let change: CGRect?
-    var dataURL: String { "data:image/jpeg;base64," + jpeg.base64EncodedString() }
+    let dataURL: String
 }
 
 struct ThemePalette {
@@ -632,7 +632,8 @@ final class IslandPanel: NSPanel {
 final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, AVSpeechSynthesizerDelegate, SCContentSharingPickerObserver {
     private let panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 170, height: 32),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
+    private var settingsBuilt = false
+    private lazy var settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
         styleMask: [.titled, .closable], backing: .buffered, defer: true)
     private let settingsButton = NSButton()
     private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
@@ -950,9 +951,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var toastGeneration = 0
 
     func layoutSmokeTest() throws {
+        prepareRuntimePreferences()
         buildIsland()
-        buildSettings()
         buildToast()
+        buildSettings()
         content.layoutSubtreeIfNeeded()
         guard panel.frame.width == 170, panel.frame.height == 32, expandedArea.isHidden,
               islandLabels.isHidden, menuLogo().isTemplate, menuLogo(active:true).isTemplate,
@@ -1059,12 +1061,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if let data = defaults.data(forKey: "localMemories"), let stored = try? JSONDecoder().decode([LocalMemory].self, from: data) {
             memories = Array(stored.filter { LocalMemory.valid($0.text) }.prefix(50))
         }
-        buildIsland()
-        buildToast()
-        placeIsland()
-        panel.orderFrontRegardless()
-        buildSettings()
-        applyAppearance()
+        prepareRuntimePreferences()
+        buildInitialInterface()
         setupMenu()
         installShortcut()
         if let last = history.last?["content"] { showReply(last) }
@@ -1078,6 +1076,27 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         refreshControls()
         if savedKey.isEmpty { changeStatus(keyReadFailed ? "Keychain needs attention" : "Add your API key"); openSettings() }
+    }
+
+    // The island is ready without constructing Settings or loading its model list.
+    private func buildInitialInterface() {
+        buildIsland()
+        buildToast()
+        placeIsland()
+        applyAppearance()
+        content.layoutSubtreeIfNeeded()
+        panel.orderFrontRegardless()
+    }
+
+    func startupSmokeTest() throws {
+        loadAppearance()
+        prepareRuntimePreferences()
+        buildInitialInterface()
+        guard !settingsBuilt, panel.isVisible, panel.frame.size == NSSize(width:170,height:32),
+              [mic,screen,settingsButton,stopButton].allSatisfy({ content.bounds.contains($0.convert($0.bounds,to:content)) }) else {
+            throw VantaError(message:"Initial island not ready")
+        }
+        print("Startup interface ready; Settings not constructed.")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1480,7 +1499,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         stopButton.contentTintColor = ink
         expandButton.contentTintColor = ink
         sendButton.contentTintColor = accent
-        if settings.isVisible { styleSettings() }
+        if settingsBuilt && settings.isVisible { styleSettings() }
         refreshControls()
     }
 
@@ -1608,7 +1627,32 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         return item
     }
 
+    private func prepareRuntimePreferences() {
+        for (key, control) in [("autoRoute",autoRoute),("keepEvents",keepEvents),("proactive",proactive)] {
+            control.state = UserDefaults.standard.bool(forKey:key) ? .on : .off
+            control.target = self; control.action = #selector(preferencesChanged)
+        }
+        voicePause.addItems(withTitles:["Natural · 0.75 s","Quick · 0.35 s","Deliberate · 1.3 s"])
+        voicePause.selectItem(at:max(0,min(2,UserDefaults.standard.integer(forKey:"voicePause"))))
+        voicePause.target = self; voicePause.action = #selector(preferencesChanged)
+        stopPicker.addItems(withTitles:stopOptions)
+        stopPicker.selectItem(at:max(0,min(2,UserDefaults.standard.integer(forKey:"stopCombo22"))))
+        stopPicker.target = self; stopPicker.action = #selector(changeStopKey)
+        for option in [takeoverToggle,guideToggle] {
+            option.target = self; option.action = #selector(controlOptions)
+        }
+        takeoverToggle.state = UserDefaults.standard.object(forKey:"takeover22") as? Bool == false ? .off : .on
+        guideToggle.state = UserDefaults.standard.bool(forKey:"guides22") ? .on : .off
+        hybridToggle.state = UserDefaults.standard.bool(forKey:"hybrid22") ? .on : .off
+        hybridToggle.target = self; hybridToggle.action = #selector(switchHybrid)
+        earlyVoice.state = UserDefaults.standard.bool(forKey:"earlyVoice22") ? .on : .off
+        earlyVoice.target = self; earlyVoice.action = #selector(setEarlyVoice)
+        activeProject = UserDefaults.standard.string(forKey:"activeProject") ?? ""
+    }
+
     private func buildSettings() {
+        guard !settingsBuilt else { return }
+        settingsBuilt = true
         settings.setContentSize(NSSize(width:710,height:530))
         settings.title = "Vanta Settings"
         settings.isReleasedWhenClosed = false
@@ -1645,13 +1689,6 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let modelRanking = NSStackView(views: [button("Use recommended", action: #selector(useRecommended)),
                                               button("Compare speed", action: #selector(compareModels))])
         modelRanking.spacing = 8
-        for (key, control) in [("autoRoute",autoRoute),("keepEvents",keepEvents),("proactive",proactive)] {
-            control.state = UserDefaults.standard.bool(forKey:key) ? .on : .off
-            control.target = self; control.action = #selector(preferencesChanged)
-        }
-        voicePause.addItems(withTitles:["Natural · 0.75 s","Quick · 0.35 s","Deliberate · 1.3 s"])
-        voicePause.selectItem(at:max(0,min(2,UserDefaults.standard.integer(forKey:"voicePause"))))
-        voicePause.target = self; voicePause.action = #selector(preferencesChanged)
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
                     NSTextField(labelWithString: "Vision model"), modelPickerRow, recommendation, modelRanking,
@@ -1691,19 +1728,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         ocrToggle.target = self; ocrToggle.action = #selector(ocrPreferenceChanged)
         launchAtLoginToggle.state = SMAppService.mainApp.status == .enabled ? .on : .off
         launchAtLoginToggle.target = self; launchAtLoginToggle.action = #selector(loginPreferenceChanged)
-        stopPicker.addItems(withTitles:stopOptions)
-        stopPicker.selectItem(at:max(0,min(2,UserDefaults.standard.integer(forKey:"stopCombo22"))))
-        stopPicker.target = self; stopPicker.action = #selector(changeStopKey)
-        for option in [takeoverToggle,guideToggle] {
-            option.target = self; option.action = #selector(controlOptions)
-        }
-        takeoverToggle.state = UserDefaults.standard.object(forKey:"takeover22") as? Bool == false ? .off : .on
-        guideToggle.state = UserDefaults.standard.bool(forKey:"guides22") ? .on : .off
         let general = settingsTab("General", views:[launchAtLoginToggle,takeoverToggle,guideToggle,
             NSTextField(labelWithString:"⌃⌥V    Compose a message"), NSTextField(labelWithString:"Emergency stop shortcut"), stopPicker,
             button("Stop session",action:#selector(stopAll))],fullWidth:[])
-        hybridToggle.state = UserDefaults.standard.bool(forKey:"hybrid22") ? .on : .off
-        hybridToggle.target = self; hybridToggle.action = #selector(switchHybrid)
         let vision = settingsTab("Vision", views:[hybridToggle,
             button("Select display",action:#selector(selectDisplay)),
             button("Test screen capture",action:#selector(testScreenCapture)),
@@ -1756,8 +1783,6 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         for control in [speechOutputToggle, autoInterruptToggle, voiceModePicker, speechVoicePicker, speechRatePicker] as [NSControl] {
             control.target = self; control.action = #selector(voicePreferenceChanged)
         }
-        earlyVoice.state = UserDefaults.standard.bool(forKey:"earlyVoice22") ? .on : .off
-        earlyVoice.target = self; earlyVoice.action = #selector(setEarlyVoice)
         let voice = settingsTab("Voice", views: [speechOutputToggle, earlyVoice, autoInterruptToggle,NSTextField(labelWithString:"Pause before sending"),voicePause, NSTextField(labelWithString: "Microphone mode"), voiceModePicker,
             NSTextField(labelWithString: "System voice"), speechVoicePicker, NSTextField(labelWithString: "Speaking speed"), speechRatePicker,
             NSTextField(wrappingLabelWithString: "Start speaking during hands-free playback. A detected word outside the playback echo stops Vanta; wait for Listening to give your next request. Click the microphone if audio processing is unavailable."),
@@ -1770,7 +1795,6 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         memoryStatus.font = .systemFont(ofSize: 12)
         refreshMemoryPicker()
         project.placeholderString = "Project name · blank for global"
-        activeProject = UserDefaults.standard.string(forKey:"activeProject") ?? ""
         project.stringValue = activeProject
         project.target = self; project.action = #selector(useProject)
         let memory = settingsTab("Memory", views: [memoryToggle,project,
@@ -1852,7 +1876,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         renderTimeline()
     }
     private func renderTimeline(force:Bool = false) {
-        if force || settings.isVisible || agent.events.isEmpty {
+        if force || (settingsBuilt && settings.isVisible) || agent.events.isEmpty {
             timeline.stringValue = ([agent.summary] + agent.events.suffix(12)).joined(separator:"\n")
         }
         progressLine.stringValue = agent.paused != nil ? "Paused" : (agent.events.last ?? "Ready")
@@ -2521,10 +2545,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     @objc private func toggleSettings() {
-        if settings.isVisible { settings.orderOut(nil) } else { openSettings() }
+        if settingsBuilt && settings.isVisible { settings.orderOut(nil) } else { openSettings() }
     }
 
     @objc private func openSettings() {
+        buildSettings()
         if keyReadFailed, let loaded = try? KeyStore.load(endpoint: configuredEndpoint), !loaded.isEmpty {
             savedKey = loaded; keyReadFailed = false
             if editingAccount == (try? KeyStore.account(configuredEndpoint)) { editingKey = loaded; secret.stringValue = loaded }
@@ -2594,6 +2619,22 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         return try ModelConfig(endpoint: configuredEndpoint, model: selected, key: savedKey)
     }
 
+    private struct RequestPayload: @unchecked Sendable {
+        let values: [String: Any]
+        // All members are immutable JSON value types constructed by the request builder.
+        func encoded() async throws -> Data {
+            let worker = Task.detached(priority:.userInitiated) {
+                try Task.checkCancellation()
+                return try JSONSerialization.data(withJSONObject: values)
+            }
+            return try await withTaskCancellationHandler(operation: {
+                let data = try await worker.value
+                try Task.checkCancellation()
+                return data
+            }, onCancel: { worker.cancel() })
+        }
+    }
+
     private func request(_ messages: [[String: Any]], config: ModelConfig, maxTokens: Int = 650,
                          onPartial: ((String) -> Void)? = nil, modeOverride: Int? = nil, retry:Bool = true) async throws -> String {
         #if VANTA_TESTS
@@ -2619,7 +2660,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         try Task.checkCancellation()
         if let onPartial = partial {
             body["stream"] = true
-            r.httpBody = try JSONSerialization.data(withJSONObject: body)
+            r.httpBody = try await RequestPayload(values:body).encoded()
             let (bytes, response) = try await session.bytes(for: r)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if retry && [502,503,504].contains(code) {
@@ -2648,6 +2689,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             }
             var answer = ""
             var complete = false
+            var lastPartialAt = 0.0
             for try await line in bytes.lines {
                 try Task.checkCancellation()
                 guard line.hasPrefix("data:") else { continue }
@@ -2660,7 +2702,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 if let delta = choice["delta"] as? [String: Any], let piece = delta["content"] as? String {
                     answer += piece
                     guard answer.utf8.count <= 48_000 else { throw VantaError(message: "Model response too large.") }
-                    onPartial(answer)
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if lastPartialAt == 0 || now - lastPartialAt >= 0.075 {
+                        lastPartialAt = now; onPartial(answer)
+                    }
                 }
                 if let reason = choice["finish_reason"] as? String {
                     guard reason == "stop" else { throw VantaError(message: "Model response was interrupted or truncated: " + reason) }
@@ -2673,7 +2718,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             }
             return answer
         }
-        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        r.httpBody = try await RequestPayload(values:body).encoded()
         let (data, response) = try await session.data(for: r)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if retry && [502,503,504].contains(code) {
@@ -2968,7 +3013,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         picker.maximumStreamCount = 1
         picker.add(self)
         picker.isActive = true
-        settings.orderOut(nil)
+        if settingsBuilt { settings.orderOut(nil) }
         changeStatus("Choose display…")
         refreshControls()
         picker.present(using: .display)
@@ -3275,7 +3320,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             recordActivity("Capture: \(captureMethod) · \(captureMilliseconds ?? 0) ms · \(jpeg.count / 1024) KB")
             return ScreenFrame(jpeg: jpeg, capturedAt: Date(), displayID: target.displayID,
                                bounds: bounds, targetPID: target.pid, recognizedText: processed.text,
-                               target: target, fingerprint: fingerprint, regions:processed.regions, change:change)
+                               target: target, fingerprint: fingerprint, regions:processed.regions, change:change, dataURL:processed.dataURL)
         }
         captureTask = task
         defer { if token == screenGeneration { captureTask = nil } }
@@ -4328,6 +4373,11 @@ struct Entry {
                 fputs("Update package verification failed: \(error)\n", stderr)
                 exit(1)
             }
+        }
+        if CommandLine.arguments.contains("--startup-test") {
+            _ = NSApplication.shared
+            do { try Vanta().startupSmokeTest(); exit(0) }
+            catch { fputs("Startup test failure: \(error)\n", stderr); exit(1) }
         }
         if CommandLine.arguments.contains("--layout-test") {
             _ = NSApplication.shared

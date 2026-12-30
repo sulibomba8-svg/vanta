@@ -27,11 +27,13 @@ struct RegionMap {
 
 struct VisualSample {
     let jpeg: Data
+    let dataURL: String
     let text: String
     let fingerprint: Data
     let regions: RegionMap?
     init(_ jpeg:Data,_ text:String,_ image:CGImage, track:Bool) {
         self.jpeg = jpeg; self.text = text
+        dataURL = "data:image/jpeg;base64," + jpeg.base64EncodedString()
         fingerprint = Data(SHA256.hash(data:jpeg))
         regions = track ? RegionMap.read(image) : nil
     }

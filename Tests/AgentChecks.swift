@@ -13,7 +13,22 @@ extension Vanta {
             }
             throw VantaError(message:"Timed out waiting for test transition")
         }
+        let startup = Vanta()
+        try startup.startupSmokeTest()
+        try check(!startup.settingsBuilt && startup.stopPicker.numberOfItems == 3 && startup.voicePause.numberOfItems == 3,"startup defers Settings without deferring runtime preferences")
+        startup.panel.orderOut(nil)
         try layoutSmokeTest()
+        let payload = RequestPayload(values:["messages":[["role":"user","content":"Hello 🌎"]],"stream":true])
+        let encoded = try await payload.encoded()
+        let parsed = try JSONSerialization.jsonObject(with:encoded) as? [String:Any]
+        try check((parsed?["messages"] as? [[String:String]])?.first?["content"] == "Hello 🌎" && parsed?["stream"] as? Bool == true,"async JSON payload preserves content")
+        let cancelled = Task { try await payload.encoded() }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            throw VantaError(message:"Cancelled encoding succeeded")
+        } catch is CancellationError { print("PASS cancelled request encoding") }
+
         savedKey = "fixture"
         configuredEndpoint = "https://example.invalid/v1"
         configuredModel = "fixture"
@@ -97,6 +112,8 @@ extension Vanta {
         let patch = CGRect(x:20,y:140,width:40,height:40)
         canvas.fill(patch)
         let changed = try await ObservationEngine.inspect(canvas.makeImage()!,bounds:bounds,ownWindows:[],quality:0.65,useOCR:false,reusable:nil,track:true)
+        let decodedImage = Data(base64Encoded:String(changed.dataURL.dropFirst("data:image/jpeg;base64,".count)))
+        try check(changed.dataURL.hasPrefix("data:image/jpeg;base64,") && decodedImage == changed.jpeg,"background image payload matches masked JPEG")
         let area = changed.regions?.change(from:first.regions)
         try check(area != nil && area!.maxX < 0.4 && area!.maxY < 0.5 && first.fingerprint != changed.fingerprint,"changed region and top-left orientation")
         let masked = try await ObservationEngine.inspect(canvas.makeImage()!,bounds:bounds,ownWindows:[CGRect(x:20,y:20,width:40,height:40)],quality:0.65,useOCR:false,reusable:nil,track:false)

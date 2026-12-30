@@ -32,17 +32,23 @@ extension Vanta {
             }
             return #"{"done":true,"status":"fresh answer"}"#
         }
-        for i in 0..<3 {
+        var latencies:[Double] = []
+        for i in 0..<10 {
             received.removeAll()
             submit("obsolete",spoken:false)
             try await settle { received.contains("obsolete") }
             let t = ProcessInfo.processInfo.systemUptime
             submit("replacement",spoken:false)
             try await settle { received.contains("replacement") }
-            print("replacement",i,ProcessInfo.processInfo.systemUptime-t)
+            let elapsed = ProcessInfo.processInfo.systemUptime-t
+            latencies.append(elapsed)
+            print("replacement",i,elapsed)
             sampleResources(); print(diagnostics.stringValue)
             try await settle { !busy }
         }
+        let sorted = latencies.sorted()
+        let median = (sorted[4]+sorted[5])/2
+        print("Simulated replacement dispatch · n=10 · median",median,"p90",sorted[8],"p95",sorted[9],"seconds")
     }
 }
 #endif

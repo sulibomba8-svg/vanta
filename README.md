@@ -4,13 +4,13 @@
 
 Vanta is a native macOS desktop assistant powered by your own model API key. It floats in a compact customizable island near the top of the screen. No Electron, npm, Node.js, browser extension, or third-party app is required.
 
-**[Vanta 2.2](RELEASE-2.2.md)** · [Testing and known limits](TESTING-2.2.md)
+**[Vanta 2.3](RELEASE-2.3.md)** · [Testing and known limits](TESTING-2.3.md)
 
 ## Install
 
-Download the [latest public release](https://github.com/sulibomba8-svg/vanta/releases/latest) for Apple Silicon (arm64) or Intel (x86_64). Version 2.2 packages: [Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.2/Vanta-2.2-arm64.zip) · [Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.2/Vanta-2.2-x86_64.zip). Extract the ZIP and move Vanta.app to Applications. [All releases](https://github.com/sulibomba8-svg/vanta/releases/latest). Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
+Download the [latest public release](https://github.com/sulibomba8-svg/vanta/releases/latest) for Apple Silicon (arm64) or Intel (x86_64). Version 2.3 packages: [Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.3/Vanta-2.3-arm64.zip) · [Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.3/Vanta-2.3-x86_64.zip). Extract the ZIP and move Vanta.app to Applications. [All releases](https://github.com/sulibomba8-svg/vanta/releases/latest). Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
 
-## Use Vanta 2.2
+## Use Vanta 2.3
 
 - **Appearance:** choose from eleven themes and a custom accent, change island position, reply size and popup duration, or reduce popup motion. The original Midnight palette is the default. Appearance changes update the compact island, detached reply and themed Settings immediately.
 - **Intelligence:** choose NVIDIA, OpenRouter, Groq, or a custom HTTPS chat-completions endpoint. Vanta lists only models verified to accept image input; load the provider’s model list and select one. Custom endpoints must return image-input modality metadata. Paste the provider’s key once; Vanta stores keys separately by endpoint in macOS Keychain. Intelligence shows a suggested vision model, an opt-in synthetic image speed comparison, and Fast, Balanced or Deep response modes. Comparison uses provider quota; actual performance varies.
@@ -32,17 +32,19 @@ Settings → Memory lets you explicitly create, edit, delete and clear up to 50 
 
 ## Build from source
 
-Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. The script builds the native executable, verifies its signature, runs local validation self-tests, and produces `dist/Vanta-<version>-<architecture>.zip`. By default it uses an ad-hoc signature; set `VANTA_CODESIGN_IDENTITY` to a signing identity from Keychain Access to build with a stable local identity. For a local GUI-layout check, extract the ZIP and run `Vanta.app/Contents/MacOS/Vanta --layout-test` on a graphical Mac session.
+Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. The script builds the native executable, verifies its signature, runs local validation self-tests, and produces `dist/Vanta-<version>-<architecture>.zip`. By default it uses an ad-hoc signature; set `VANTA_CODESIGN_IDENTITY` to a signing identity from Keychain Access to build with a stable local identity. For local GUI checks, extract the ZIP and run `Vanta.app/Contents/MacOS/Vanta --layout-test` and `Vanta.app/Contents/MacOS/Vanta --startup-test` on a graphical Mac session. See the testing notes for benchmark methodology.
 
 ## Status
 
-**Current version — 2.2.** Experimental screen observation, mouse takeover, configurable emergency stop, optional target markers and early speech. See [release notes](RELEASE-2.2.md) and [testing](TESTING-2.2.md).
+**Current version — 2.3.** Performance foundation: deferred Settings, background request and image encoding, and coalesced streaming updates. See [release notes](RELEASE-2.3.md) and [testing](TESTING-2.3.md).
 
 Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Version 1.3 added the in-app stable release checker. Version 1.4 adds the official glass icon and performance improvements. Version 1.5 adds the compact interface, intelligence and model diagnostics. Version 1.6 adds optional speech, automatic wake-phrase interruption, explicit memory, multi-display targeting, safer action observations and stricter response parsing. See [1.9 release notes](RELEASE-1.9.md), [1.9 testing](TESTING-1.9.md), [1.8 release notes](RELEASE-1.8.md), [1.8 testing](TESTING-1.8.md), [1.7 release notes](RELEASE-1.7.md), [1.7 testing](TESTING-1.7.md), and [1.6 release notes](RELEASE-1.6.md).
 
 Voice input is **turn-based**, and compatible providers stream conversational replies. Response speed depends on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
 ## Project documentation
+
+- [Performance and development roadmap (2.3–2.5)](ROADMAP.md)
 
 - [Terms and risk notice](TERMS.md)
 - [Privacy notice](PRIVACY.md)
