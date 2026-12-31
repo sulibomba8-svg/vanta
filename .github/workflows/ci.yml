@@ -26,6 +26,15 @@ jobs:
       - name: Test native interface, screen intelligence and actions
         if: matrix.arch == 'x86_64'
         run: bash test-agent.sh
+      - name: Check startup and layout inside packaged Intel app
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          folder="$(mktemp -d)"
+          ditto -xk dist/*-x86_64.zip "$folder"
+          codesign --verify --strict "$folder/Vanta.app"
+          "$folder/Vanta.app/Contents/MacOS/Vanta" --startup-test
+          "$folder/Vanta.app/Contents/MacOS/Vanta" --layout-test
       - uses: actions/upload-artifact@v4
         with:
           name: Vanta-macOS-${{ matrix.arch }}
