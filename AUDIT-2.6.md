@@ -1,0 +1,9 @@
+# 2.6 audit and migration plan
+
+The clean main tree 9884fa5 was archived before changes. The native macOS 14 build compiles the Swift files listed in build-macos.sh. TypeScript and Electron are historical. The packaged updater validates local archives. Reuse the 2.5 optimized Intel binary and identical replacement fixture for comparison.
+
+Vanta.swift owns AppKit lifecycle, settings, endpoint-scoped Keychain, permission checks, AVAudioEngine and on-device Speech callbacks, HTTPS and SSE, model lists, prompt history, approvals and input. Its size makes isolation difficult. AgentSession owns task evidence, suspension and phase timing. ScreenEngine, AccessibilityEngine, ScreenState and VisualUnderstanding provide opted-in local frames, bounded AX scans, short-lived records and regional OCR. SessionInterfaces declares a future transport but supplies only chat request options. No actual remote audiovisual session exists.
+
+2.5 converted every 429 into a free-tier warning, ignored error payloads and reset hints, retried every streaming 400 or 422 in another format, and could test an auto-routed model while crediting the selected ID. NVIDIA's thinking output conflicts with exact-digit tests and strict action JSON. Network causes and account balances are unknown. The old voice preflight discards lookup results. Manual mouse takeover starts only at dispatch. The UI lacks model search, per-request cost context and actionable provider health. No leak proven.
+
+Plan: isolate endpoint policy, errors, telemetry and request limits. Wire the hub into discovery, configuration and the actual streaming and buffered paths. Add session timing, earlier takeover and bounded partial-intent reuse. Preserve permission scope, model checks, explicit review, local-first questions, masking, cancellation and recovery. Test independently with no live credentials, run package and regression checks, record limitations and retain all timing samples.

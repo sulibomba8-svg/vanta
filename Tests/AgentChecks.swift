@@ -14,6 +14,56 @@ extension Vanta {
             throw VantaError(message:"Timed out waiting for test transition")
         }
         try await ScreenChecks.run(check)
+        let rate = TokenTariff(["pricing":["prompt":"0.000001","completion":"0.000002"]])
+        try check(rate?.example.contains("0.00200") == true && TokenTariff([:]) == nil,"pricing only from numeric provider metadata")
+        let simulated = Vanta()
+        let fixtureConfig = URLSessionConfiguration.ephemeral
+        fixtureConfig.protocolClasses = [FixtureProtocol.self]
+        simulated.session = URLSession(configuration:fixtureConfig)
+        defer { simulated.session.invalidateAndCancel() }
+        simulated.restrictPaid = false
+        simulated.requestLimit = 0
+        let meter = AudioMeterGate()
+        try check(meter.reserve(at:1) && !meter.reserve(at:2),"one pending meter event")
+        meter.release()
+        try check(!meter.reserve(at:1.01) && meter.reserve(at:1.06),"meter interval preserves speech tap")
+        try check(LiveSessionClock.samplingRate(12,thermal:.serious,lowPower:false) == 4 && LiveSessionClock.samplingRate(12,thermal:.nominal,lowPower:true) == 8,"thermal and energy sampling ceilings")
+        var pair = LiveSessionClock(speech:1,frame:1.25)
+        try check(pair.alignment.contains("250"),"audio and frame arrival clock")
+        pair.reset()
+        try check(pair.speech == nil && pair.frame == nil,"session metadata reset")
+        let quota = try RouterAccount.summary(Data(#"{"data":{"free_model_daily_requests":{"remaining":31,"limit":50}}}"#.utf8))
+        try check(quota.contains("31 of 50"),"OpenRouter quota reads evidence")
+        simulated.restrictPaid = true
+        let paid = try ModelConfig(endpoint:ModelConfig.defaultEndpoint,model:ModelConfig.defaultModel,key:"fixture")
+        let rejected = try? await simulated.request([],config:paid)
+        try check(rejected == nil && simulated.performance.count == 0,"free-only guard before dispatch")
+        simulated.restrictPaid = false
+        for profile in ModelHub.profiles {
+            let base = profile.base.isEmpty ? "https://example.invalid/v1" : profile.base
+            let cfg = try ModelConfig(endpoint:base+"/chat/completions",model:profile.defaults.first ?? "fixture",key:"fixture")
+            let body = ChatAdapter.body(config:cfg,messages:[],mode:0,maxTokens:128)
+            let normal = try await simulated.request([],config:cfg)
+            var receivedText = ""
+            let streamed = try await simulated.request([],config:cfg,onPartial:{ receivedText = $0 })
+            try check(cfg.url.absoluteString == base+"/chat/completions" && normal == "answer" && streamed == normal && receivedText == normal,"fixture JSON + SSE · "+profile.name)
+            if base == ModelConfig.defaultEndpoint {
+                try check((body["chat_template_kwargs"] as? [String:Bool])?["enable_thinking"] == false && body["reasoning_budget"] == nil,"NIM strict response options")
+            }
+        }
+        let daily = Data(#"{"error":{"message":"daily quota exceeded sensitiveFixture"}}"#.utf8)
+        let http = HTTPURLResponse(url:URL(string:"https://example.invalid")!,statusCode:429,httpVersion:nil,headerFields:["Retry-After":"12"])
+        try check(!ProviderIssue.message(429).contains("daily") && ProviderIssue.message(429,response:http).contains("12s"),"rate limit without daily inference")
+        try check(ProviderIssue.message(429,data:daily).contains("daily") && !ProviderIssue.message(429,data:daily).contains("sensitiveFixture"),"explicit daily error and redaction")
+        try check(ProviderIssue.message(402) != ProviderIssue.message(403) && ProviderIssue.message(401) != ProviderIssue.message(429),"billing, policy and key errors distinct")
+        try check(!ProviderIssue.streamUnsupported(400,Data("invalid image".utf8)) && ProviderIssue.streamUnsupported(422,Data("stream unsupported".utf8)),"no duplicate request on unrelated 400")
+        try check(!ModelHub.permits("paid",from:"x:free",endpoint:"https://openrouter.ai/api/v1"),"no free to paid fallback")
+        try check((try? ModelConfig(endpoint:"http://127.0.0.1:9999/v1",model:"m",key:"k")) == nil,"local endpoint restricted")
+        var stats = PerformanceEngine()
+        try stats.begin("m",limit:1)
+        stats.finish("m",ms:12,first:3,success:false,cancelled:false)
+        try check(!stats.reliable("m") && (try? stats.begin("m",limit:1)) == nil,"failed model routing and session cap")
+        try check(VisionModels.filter([["id":"text","input_modalities":["text"]],["id":"camera","architecture":["input_modalities":["image"]]]],endpoint:"https://openrouter.ai/api/v1") == ["camera"],"capability filter")
         let startup = Vanta()
         try startup.startupSmokeTest()
         try check(!startup.settingsBuilt && startup.stopPicker.numberOfItems == 3 && startup.voicePause.numberOfItems == 3,"startup defers Settings without deferring runtime preferences")

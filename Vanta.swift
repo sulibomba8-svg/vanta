@@ -247,17 +247,17 @@ struct ModelConfig {
     let key: String
 
     init(endpoint: String, model: String, key: String) throws {
-        let base = endpoint.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let base = ModelHub.base(endpoint)
         guard let url = URL(string: base + "/chat/completions"),
-              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              (url.scheme == "https" || base == ModelHub.local), url.host != nil, url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil,
               !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              base == ModelHub.local || !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw VantaError(message: "Enter an HTTPS endpoint, model, and API key.")
         }
         self.url = url
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.key = base == ModelHub.local ? "" : key.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -274,11 +274,7 @@ enum VisionModels {
     ])
 
     static func preferred(_ endpoint: String) -> [String] {
-        switch URL(string: endpoint)?.host?.lowercased() {
-        case "integrate.api.nvidia.com": return [ModelConfig.defaultModel, "nvidia/nemotron-3_5-super-vl-120b-a12b"]
-        case "api.groq.com": return ["qwen/qwen3.8-27b"]
-        default: return []
-        }
+        ModelHub.profile(endpoint).defaults
     }
 
     static func isPreview(_ id: String, endpoint: String) -> Bool {
@@ -308,11 +304,7 @@ enum VisionModels {
             } else if host == "api.groq.com" {
                 supported = groq.contains(id.lowercased())
             } else {
-                let architecture = entry["architecture"] as? [String: Any]
-                let modalities = (architecture?["input_modalities"] as? [String])
-                    ?? (entry["input_modalities"] as? [String])
-                    ?? (entry["supported_modalities"] as? [String])
-                supported = modalities?.contains(where: { $0.lowercased() == "image" }) == true
+                supported = ModelHub.isVision(id,metadata:entry,endpoint:endpoint)
             }
             return supported ? id : nil
         })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -322,6 +314,7 @@ enum VisionModels {
         let host = URL(string: endpoint)?.host?.lowercased() ?? ""
         if host == "integrate.api.nvidia.com" { return nvidia.contains(model.lowercased()) }
         if host == "api.groq.com" { return groq.contains(model.lowercased()) }
+        if preferred(endpoint).contains(model) { return true }
         guard let account = try? KeyStore.account(endpoint),
               let choices = UserDefaults.standard.stringArray(forKey: "providerVisionModelChoicesV2:" + account) else { return false }
         return choices.contains(model)
@@ -601,6 +594,21 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private lazy var rejectButton = NSButton()
     private lazy var reply = NSTextView()
     private lazy var endpoint = NSTextField()
+    private var performance = PerformanceEngine()
+    private var liveClock = LiveSessionClock()
+    private lazy var freeOnly = NSButton(checkboxWithTitle:"Allow only OpenRouter free routes",target:nil,action:nil)
+    private lazy var quotaButton = button("Check quota",action:#selector(checkQuota))
+    private var quotaTask:Task<Void,Never>?
+    private var probeTask:Task<Void,Never>?
+    private var requestLimit = UserDefaults.standard.integer(forKey:"requestCap26")
+    private var restrictPaid = UserDefaults.standard.bool(forKey:"freeOnly26")
+    private var tariffs = [String:TokenTariff]()
+    private var modelCatalog = [String]()
+    private lazy var searchModels = NSSearchField()
+    private lazy var fallbackModel = NSPopUpButton()
+    private lazy var sessionCap = NSPopUpButton()
+    private lazy var modelHealth = NSTextField(wrappingLabelWithString:"")
+    private var discoveryTask:Task<Void,Never>?
     private lazy var model = NSComboBox(frame: .zero)
     private lazy var secret = NSSecureTextField()
     private lazy var provider = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -667,7 +675,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private lazy var liveStateLabel = NSTextField(wrappingLabelWithString:"On demand")
     private var screenPerformance = ScreenPerformance()
     private var liveScreen:Bool { liveScreenToggle.state == .on }
-    private var liveFPS:Int { [4,8,12][max(0,min(2,liveRatePicker.indexOfSelectedItem))] }
+    private var liveFPS:Int {
+        LiveSessionClock.samplingRate([4,8,12][max(0,min(2,liveRatePicker.indexOfSelectedItem))],
+            thermal:ProcessInfo.processInfo.thermalState,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
     @objc private func changeLiveScreen() {
         UserDefaults.standard.set(liveScreen,forKey:"liveScreen24")
         UserDefaults.standard.set(liveRatePicker.indexOfSelectedItem,forKey:"liveRate24")
@@ -742,6 +753,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var speechStart:TimeInterval?
     private var hotVoice:AVSpeechSynthesisVoice?
     private var preflightName:String?
+    private var preparedApp:(name:String,url:URL,at:Double)?
     private var prepTask:Task<Void,Never>?
     @objc private func setEarlyVoice() {
         UserDefaults.standard.set(earlyVoice.state == .on,forKey:"earlyVoice22")
@@ -751,13 +763,21 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard hybrid, let name = AppLauncher.requestedName(text), name != preflightName else { return }
         prepTask?.cancel()
         preflightName = name
-        prepTask = Task { _ = try? await AppLauncher.lookup(name) }
+        preparedApp = nil
+        prepTask = Task {
+            do {
+                try await Task.sleep(nanoseconds:90_000_000)
+                if let url = try await AppLauncher.lookup(name), !Task.isCancelled, preflightName == name {
+                    preparedApp = (name,url,agent.now)
+                }
+            } catch { return }
+        }
     }
     private var agent = AgentSession()
     private lazy var pauseButton = NSButton()
     private lazy var progressLine = NSTextField(labelWithString: "Ready")
     private lazy var timeline = NSTextField(wrappingLabelWithString: "")
-    private let autoRoute = NSButton(checkboxWithTitle: "Fast mode · use fastest measured stable model on this provider", target:nil, action:nil)
+    private let autoRoute = NSButton(checkboxWithTitle: "Fast mode · prefer responsive, reliable vision models", target:nil, action:nil)
     private var recognizedAt = Date.distantPast
     private var background: Task<Void,Never>?
     private var backgroundID = UUID()
@@ -791,7 +811,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if let (last,prior) = previousResourceSample, now > last + 0.1 {
             value += String(format:"\nAverage CPU since sample %.1f%%",100*(cpu-prior)/(now-last))
         }
-        previousResourceSample = (now,cpu); diagnostics.stringValue = value + "\n" + screenEngine.diagnostics + "\n" + screenPerformance.summary + "\nNative reads \(observations.reads) · cache hits \(observations.hits)"
+        previousResourceSample = (now,cpu); diagnostics.stringValue = value + "\n" + screenEngine.diagnostics + "\n" + screenPerformance.summary + "\n" + liveClock.alignment + "\nNative reads \(observations.reads) · cache hits \(observations.hits)"
     }
     private lazy var contextLabel = NSTextField(wrappingLabelWithString: "Screen off")
     private var lastActionSignature = ""
@@ -1127,7 +1147,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             voiceOn = true; resumeListening()
         }
         refreshControls(force:true)
-        if savedKey.isEmpty { changeStatus(keyReadFailed ? "Keychain needs attention" : "Add your API key"); openSettings() }
+        if savedKey.isEmpty && ModelHub.base(configuredEndpoint) != ModelHub.local { changeStatus(keyReadFailed ? "Keychain needs attention" : "Add your API key"); openSettings() }
     }
 
     // The island is ready without constructing Settings or loading its model list.
@@ -1721,7 +1741,16 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         model.numberOfVisibleItems = 12
         model.setAccessibilityLabel("Model ID")
         model.toolTip = "Only models verified to accept image input are listed."
-        provider.addItems(withTitles: ["NVIDIA", "OpenRouter (vision models)", "Groq", "Custom HTTPS endpoint"])
+        provider.addItems(withTitles: ModelHub.profiles.map(\.name))
+        searchModels.placeholderString = "Search vision models"
+        searchModels.target = self; searchModels.action = #selector(filterHub)
+        searchModels.sendsSearchStringImmediately = true
+        model.target = self; model.action = #selector(refreshHub)
+        freeOnly.state = restrictPaid ? .on : .off
+        sessionCap.addItems(withTitles:["No session request cap","10 requests","25 requests","50 requests","100 requests"])
+        sessionCap.selectItem(at:[0,10,25,50,100].firstIndex(of:UserDefaults.standard.integer(forKey:"requestCap26")) ?? 0)
+        modelHealth.font = .systemFont(ofSize:11)
+        modelHealth.maximumNumberOfLines = 7
         provider.target = self; provider.action = #selector(providerChanged)
         updateProviderSelection()
         loadCachedModelChoices()
@@ -1733,7 +1762,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         modelPickerRow.spacing = 8
         modelPickerRow.alignment = .centerY
         model.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let modelControls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection))])
+        let modelControls = NSStackView(views: [button("Save", action: #selector(saveSettings)), button("Test connection", action: #selector(testConnection)),quotaButton])
         settingStatus.font = .systemFont(ofSize: 12)
         settingStatus.maximumNumberOfLines = 3
         settingStatus.stringValue = keyReadFailed ? "Could not read the saved key. Enter it again if needed." : "Your key is automatically saved when you finish editing."
@@ -1747,10 +1776,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         modelRanking.spacing = 8
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
-                    NSTextField(labelWithString: "Vision model"), modelPickerRow, recommendation, modelRanking,
+                    searchModels, modelPickerRow, recommendation, modelRanking,
+                    NSTextField(labelWithString:"Fallback after temporary failure · same provider"), fallbackModel,
+                    NSTextField(labelWithString:"All providers · requests per app session, including retries"), sessionCap,freeOnly,modelHealth,
                     NSTextField(labelWithString: "Response mode"), speedPicker, autoRoute,
                     NSTextField(labelWithString: "API key — stored in Keychain"), secret,
-                    modelControls, settingStatus], fullWidth: [provider, endpoint, modelPickerRow, secret, recommendation, speedPicker, settingStatus])
+                    modelControls, settingStatus], fullWidth: [searchModels, fallbackModel, sessionCap, modelHealth, provider, endpoint, modelPickerRow, secret, recommendation, speedPicker, settingStatus])
 
         themePicker.addItems(withTitles: VantaTheme.allCases.map(\.rawValue))
         positionPicker.addItems(withTitles: ["Top center", "Top left", "Top right"])
@@ -1865,7 +1896,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         tabs.frame = NSRect(x:185,y:8,width:521,height:516)
         tabs.addTabViewItem(models); tabs.addTabViewItem(appearance); tabs.addTabViewItem(general); tabs.addTabViewItem(voice); tabs.addTabViewItem(memory); tabs.addTabViewItem(updates)
         for tab in [vision,agentPage,performance,privacy] { tabs.addTabViewItem(tab) }
-        let names = ["Intelligence","Appearance","General","Voice","Memory","About & updates","Vision","Agent","Performance","Privacy"]
+        let names = ["Model Hub","Appearance","General","Voice","Memory","About & updates","Vision","Agent","Performance","Privacy"]
         let symbols = ["cpu","paintpalette","gearshape","mic","brain","info.circle","eye","bolt","gauge.medium","lock"]
         for index in [2,1,0,3,6,7,4,8,9,5] {
             let item = NSButton(title:"  " + names[index],target:self,action:#selector(settingsSectionChanged(_:)))
@@ -2438,9 +2469,54 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     private func updateProviderSelection() {
         let value = endpoint.stringValue.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let index = value == ModelConfig.defaultEndpoint ? 0 : value == "https://openrouter.ai/api/v1" ? 1 :
-            value == "https://api.groq.com/openai/v1" ? 2 : 3
+        let index = ModelHub.profiles.firstIndex { $0.base == ModelHub.base(value) } ?? ModelHub.profiles.count-1
         provider.selectItem(at: index)
+    }
+
+    private func populateHub() {
+        searchModels.stringValue = ""
+        modelCatalog = currentModelChoices()
+        fallbackModel.removeAllItems(); fallbackModel.addItem(withTitle:"Off")
+        fallbackModel.addItems(withTitles:modelCatalog)
+        if let account = try? KeyStore.account(endpoint.stringValue),
+           let saved = UserDefaults.standard.string(forKey:"fallback26:"+account), modelCatalog.contains(saved) {
+            fallbackModel.selectItem(withTitle:saved)
+        }
+        secret.isEnabled = ModelHub.base(endpoint.stringValue) != ModelHub.local
+        quotaButton.isEnabled = ModelHub.base(endpoint.stringValue) == ModelHub.profiles[1].base
+        refreshHub()
+    }
+    @objc private func checkQuota() {
+        saveKeyIfChanged()
+        let ep = ModelHub.base(endpoint.stringValue), key = editingKey
+        guard ep == ModelHub.profiles[1].base, !key.isEmpty else { settingStatus.stringValue = "Enter the OpenRouter key first."; return }
+        quotaTask?.cancel()
+        settingStatus.stringValue = "Checking OpenRouter quota…"
+        quotaTask = Task {
+            var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/key")!,timeoutInterval:15)
+            request.setValue("Bearer "+key,forHTTPHeaderField:"Authorization")
+            do {
+                let (data,response) = try await session.data(for:request)
+                guard !Task.isCancelled, key == editingKey, ep == ModelHub.base(endpoint.stringValue) else { return }
+                try validateModelResponse((response as? HTTPURLResponse)?.statusCode ?? 0,data:data,response:response as? HTTPURLResponse)
+                settingStatus.stringValue = try RouterAccount.summary(data)
+            } catch { if !Task.isCancelled && key == editingKey && ep == ModelHub.base(endpoint.stringValue) { settingStatus.stringValue = error.localizedDescription } }
+        }
+    }
+    @objc private func filterHub() {
+        let q = searchModels.stringValue
+        let selected = model.stringValue
+        let matches = modelCatalog.filter { q.isEmpty || $0.localizedCaseInsensitiveContains(q) }
+        model.removeAllItems(); model.addItems(withObjectValues:matches)
+        model.stringValue = matches.contains(selected) ? selected : (matches.first ?? "")
+        updateRecommendation(); refreshHub()
+    }
+    @objc private func refreshHub() {
+        guard settingsBuilt else { return }
+        let ep = ModelHub.base(endpoint.stringValue), id = model.stringValue
+        let stats = performance.stats[ep+"/chat/completions|"+id] ?? PerformanceEngine.Stats()
+        let price = tariffs[ep+"|"+id].map { "\n"+$0.example } ?? ""
+        modelHealth.stringValue = ModelHub.billing(id,endpoint:ep)+" · Session requests: "+String(performance.count)+"\n"+stats.summary+price
     }
 
     private func currentModelChoices() -> [String] {
@@ -2476,7 +2552,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let ep = endpoint.stringValue
         let choices = orderedModels(currentModelChoices(), endpoint: ep)
         let measured = measuredModels(ep)
-        let stable = choices.filter { !VisionModels.isPreview($0, endpoint: ep) }
+        let stable = choices.filter { !VisionModels.isPreview($0, endpoint: ep) && performance.reliable(ModelHub.base(ep)+"/chat/completions|"+$0) && ModelHub.permits($0,from:model.stringValue,endpoint:ep) }
         let best = stable.first(where: { measured[$0] != nil }) ?? stable.first(where: { VisionModels.preferred(ep).contains($0) })
             ?? stable.first
         recommendedModel = best
@@ -2491,11 +2567,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     @objc private func useRecommended() {
         guard let recommendedModel, currentModelChoices().contains(recommendedModel) else { return }
-        model.stringValue = recommendedModel
+        model.stringValue = recommendedModel; refreshHub()
         settingStatus.stringValue = "Recommended model selected. Click Save to apply."
     }
 
     private func loadCachedModelChoices() {
+        defer { populateHub() }
         let selected = model.stringValue
         model.removeAllItems()
         guard let account = try? KeyStore.account(endpoint.stringValue),
@@ -2516,7 +2593,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     @objc private func loadModelList() {
         syncEditingKey()
         saveKeyIfChanged()
-        guard !editingKey.isEmpty else {
+        guard !editingKey.isEmpty || ModelHub.base(endpoint.stringValue) == ModelHub.local else {
             settingStatus.stringValue = "Enter and save this provider's API key first."
             return
         }
@@ -2534,23 +2611,36 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let url = VisionModels.listURL(baseURL, endpoint: endpoint.stringValue)
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "GET"
-        request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        if !config.key.isEmpty { request.setValue("Bearer "+config.key, forHTTPHeaderField:"Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let selectedEndpoint = endpoint.stringValue
         modelListGeneration += 1
         let listToken = modelListGeneration
         settingStatus.stringValue = "Loading models…"
-        Task {
+        discoveryTask?.cancel()
+        discoveryTask = Task {
             do {
                 let (data, response) = try await session.data(for: request)
                 guard endpoint.stringValue == selectedEndpoint, listToken == modelListGeneration else { return }
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard (200..<300).contains(code),
-                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                try validateModelResponse(code,data:data,response:response as? HTTPURLResponse)
+                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let entries = object["data"] as? [[String: Any]] else {
                     throw VantaError(message: "This endpoint did not return a compatible vision model list.")
                 }
-                let choices = orderedModels(VisionModels.filter(entries, endpoint: selectedEndpoint), endpoint: selectedEndpoint)
+                if ModelHub.base(selectedEndpoint) == ModelHub.profiles[1].base {
+                    tariffs.removeAll()
+                    for entry in entries.prefix(2000) {
+                        if let id = entry["id"] as? String, let rate = TokenTariff(entry) {
+                            tariffs[ModelHub.base(selectedEndpoint)+"|"+id] = rate
+                        }
+                    }
+                }
+                var choices = orderedModels(VisionModels.filter(entries, endpoint: selectedEndpoint), endpoint: selectedEndpoint)
+                if ModelHub.base(selectedEndpoint) == ModelHub.local {
+                    choices = try await ModelHub.ollamaModels(session,ids:entries.compactMap { $0["id"] as? String })
+                    guard listToken == modelListGeneration, endpoint.stringValue == selectedEndpoint else { return }
+                }
                 guard !choices.isEmpty else {
                     throw VantaError(message: "No verified image-input models were returned for this provider.")
                 }
@@ -2560,7 +2650,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 model.removeAllItems()
                 model.addItems(withObjectValues: choices)
                 model.stringValue = choices.contains(selectedModel) ? selectedModel : (choices.first ?? "")
-                updateRecommendation()
+                populateHub(); updateRecommendation()
                 settingStatus.stringValue = "Loaded \(choices.count) verified vision models. Choose one, then Save."
             } catch {
                 if listToken == modelListGeneration, endpoint.stringValue == selectedEndpoint {
@@ -2574,13 +2664,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         // Save the old scoped credential before switching. Never reuse it at a new endpoint.
         saveKeyIfChanged()
         modelListGeneration += 1; modelProbeGeneration += 1
+        probeTask?.cancel(); quotaTask?.cancel()
         let selected = provider.indexOfSelectedItem
-        switch selected {
-        case 0: endpoint.stringValue = ModelConfig.defaultEndpoint; model.stringValue = ModelConfig.defaultModel
-        case 1: endpoint.stringValue = "https://openrouter.ai/api/v1"; model.stringValue = ""
-        case 2: endpoint.stringValue = "https://api.groq.com/openai/v1"; model.stringValue = ""
-        default: endpoint.stringValue = ""; model.stringValue = ""
-        }
+        guard ModelHub.profiles.indices.contains(selected) else { return }
+        discoveryTask?.cancel()
+        endpoint.stringValue = ModelHub.profiles[selected].base
+        model.stringValue = ModelHub.profiles[selected].defaults.first ?? ""
         syncEditingKey()
         if let account = try? KeyStore.account(endpoint.stringValue),
            let remembered = UserDefaults.standard.dictionary(forKey: "providerModels")?[account] as? String {
@@ -2595,6 +2684,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let account = (try? KeyStore.account(value)) ?? ""
         guard account != editingAccount || value != editingEndpoint else { return }
         if account == editingAccount { editingEndpoint = value; return }
+        probeTask?.cancel(); quotaTask?.cancel(); discoveryTask?.cancel()
         editingEndpoint = value; editingAccount = account; editingKey = ""; secret.stringValue = ""
         guard !account.isEmpty else { return }
         do { editingKey = try KeyStore.load(endpoint: value); secret.stringValue = editingKey }
@@ -2611,7 +2701,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             savedKey = loaded; keyReadFailed = false
             if editingAccount == (try? KeyStore.account(configuredEndpoint)) { editingKey = loaded; secret.stringValue = loaded }
         }
-        updateRecommendation(); renderTimeline(force:true); styleSettings()
+        refreshHub(); updateRecommendation(); renderTimeline(force:true); styleSettings()
         settings.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -2655,7 +2745,19 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             if (try? KeyStore.account(configuredEndpoint)) != (try? KeyStore.account(endpoint.stringValue)) {
                 history.removeAll(); persistConversation(); showReply("")
             }
-            configuredEndpoint = endpoint.stringValue
+            let backup = fallbackModel.titleOfSelectedItem ?? "Off"
+            if backup != "Off" && backup != model.stringValue && modelCatalog.contains(backup) && ModelHub.permits(backup,from:model.stringValue,endpoint:endpoint.stringValue) {
+                UserDefaults.standard.set(backup,forKey:"fallback26:"+editingAccount)
+            } else {
+                fallbackModel.selectItem(at:0)
+                UserDefaults.standard.removeObject(forKey:"fallback26:"+editingAccount)
+            }
+            requestLimit = [0,10,25,50,100][max(0,sessionCap.indexOfSelectedItem)]
+            restrictPaid = freeOnly.state == .on
+            UserDefaults.standard.set(requestLimit,forKey:"requestCap26")
+            UserDefaults.standard.set(restrictPaid,forKey:"freeOnly26")
+            configuredEndpoint = ModelHub.base(endpoint.stringValue)
+            endpoint.stringValue = configuredEndpoint
             configuredModel = model.stringValue
             savedKey = editingKey
             UserDefaults.standard.set(configuredEndpoint, forKey: "endpoint")
@@ -2672,7 +2774,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func config() throws -> ModelConfig {
         let routing = reasoningMode == 0 && autoRoute.state == .on
         let selected = AgentPolicy.model(configuredModel, measurements:routing ? measuredModels(configuredEndpoint) : [:], mode:reasoningMode, enabled:routing) {
-            VisionModels.isKnownModel($0, endpoint:self.configuredEndpoint) && !VisionModels.isPreview($0,endpoint:self.configuredEndpoint) && (!self.configuredModel.hasSuffix(":free") || $0.hasSuffix(":free"))
+            VisionModels.isKnownModel($0, endpoint:self.configuredEndpoint) && !VisionModels.isPreview($0,endpoint:self.configuredEndpoint) && ModelHub.permits($0,from:self.configuredModel,endpoint:self.configuredEndpoint) && self.performance.reliable(ModelHub.base(self.configuredEndpoint)+"/chat/completions|"+$0)
         }
         return try ModelConfig(endpoint: configuredEndpoint, model: selected, key: savedKey)
     }
@@ -2698,9 +2800,51 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         #if VANTA_TESTS
         if let testTransport { return try await testTransport(messages.last?["content"] as? String ?? "",onPartial) }
         #endif
-        var r = URLRequest(url: config.url, timeoutInterval: 45)
+        try Task.checkCancellation()
+        let k = config.url.absoluteString+"|"+config.model
+        if restrictPaid && !ModelHub.billing(config.model,endpoint:ModelHub.base(config.url.absoluteString)).hasPrefix("Free") {
+            throw VantaError(message:"Free-only mode blocked this model. Choose an OpenRouter :free route.")
+        }
+        try performance.begin(k,limit:requestLimit)
+        let started = agent.now
+        var success = false, first:Double?, redirected = false
+        defer {
+            if !redirected { performance.finish(k,ms:(agent.now-started)*1000,first:first,success:success,cancelled:Task.isCancelled) }
+            if settingsBuilt && settings.isVisible { refreshHub() }
+        }
+        do {
+            let callback:((String)->Void)? = onPartial.map { callback in
+                { text in
+                    if first == nil { first = (self.agent.now-started)*1000 }
+                    callback(text)
+                }
+            }
+            let answer = try await exchange(messages,config:config,maxTokens:maxTokens,onPartial:callback,modeOverride:modeOverride,retry:retry)
+            success = true; return answer
+        } catch let signal as RetrySignal {
+            redirected = true
+            performance.finish(k,ms:(agent.now-started)*1000,first:nil,success:false,cancelled:false)
+            try Task.checkCancellation()
+            switch signal {
+            case .delayed(let delay):
+                try await Task.sleep(nanoseconds:delay)
+                return try await retryProvider(messages,config:config,maxTokens:maxTokens,onPartial:onPartial,mode:modeOverride ?? reasoningMode)
+            case .buffered:
+                let answer = try await request(messages,config:config,maxTokens:maxTokens,modeOverride:modeOverride,retry:false)
+                if nonStreamingModels.count >= 32 { nonStreamingModels.removeAll() }
+                nonStreamingModels.insert(k)
+                return answer
+            }
+        } catch let error as URLError {
+            if Task.isCancelled || error.code == .cancelled { throw CancellationError() }
+            throw ProviderIssue.network(error)
+        }
+    }
+
+    private func exchange(_ messages:[[String:Any]],config:ModelConfig,maxTokens:Int,onPartial:((String)->Void)?,modeOverride:Int?,retry:Bool) async throws -> String {
+        var r = URLRequest(url:config.url,timeoutInterval:config.url.host == "integrate.api.nvidia.com" ? 90 : 45)
         r.httpMethod = "POST"
-        r.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        if !config.key.isEmpty { r.setValue("Bearer "+config.key,forHTTPHeaderField:"Authorization") }
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let mode = modeOverride ?? reasoningMode
         let streamKey = config.url.absoluteString + "|" + config.model
@@ -2713,20 +2857,21 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             r.httpBody = try await RequestPayload(values:body).encoded()
             let (bytes, response) = try await session.bytes(for: r)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if retry && [502,503,504].contains(code) {
-                try await Task.sleep(nanoseconds:350_000_000)
-                try Task.checkCancellation()
-                return try await request(messages,config:config,maxTokens:maxTokens,onPartial:onPartial,modeOverride:mode,retry:false)
+            let http = response as? HTTPURLResponse
+            trackQuota(http,key:streamKey)
+            if !(200..<300).contains(code) {
+                var errorData = Data()
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    errorData.append(byte)
+                    if errorData.count >= 8192 { break }
+                }
+                if retry, let delay = ProviderIssue.backoff(http) {
+                    throw RetrySignal.delayed(delay)
+                }
+                if retry && ProviderIssue.streamUnsupported(code,errorData) { throw RetrySignal.buffered }
+                try validateModelResponse(code,data:errorData,response:http)
             }
-            // Some OpenAI-compatible endpoints reject streaming. Retry without it once.
-            if [400, 422, 501].contains(code) {
-                try Task.checkCancellation()
-                let answer = try await request(messages, config: config, maxTokens: maxTokens, modeOverride: mode,retry:false)
-                if nonStreamingModels.count >= 32 { nonStreamingModels.removeAll() }
-                nonStreamingModels.insert(streamKey)
-                return answer
-            }
-            try validateModelResponse(code)
             let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
             if !contentType.lowercased().contains("text/event-stream") {
                 var data = Data()
@@ -2735,7 +2880,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     guard data.count < 2_000_000 else { throw VantaError(message: "Model response too large.") }
                     data.append(byte)
                 }
-                return try decodeModelResponse(data)
+                return try decodeModelResponse(data,key:streamKey)
             }
             var answer = ""
             var complete = false
@@ -2747,7 +2892,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                 if payload == "[DONE]" { complete = true; break }
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
-                if obj["error"] != nil { throw VantaError(message: "Model stream failed. Try again.") }
+                if obj["error"] != nil { throw VantaError(message:ProviderIssue.message(200,data:Data(payload.utf8))) }
+                performance.stats[streamKey]?.usage(obj)
                 guard let choices = obj["choices"] as? [[String: Any]], let choice = choices.first else { continue }
                 if let delta = choice["delta"] as? [String: Any], let piece = delta["content"] as? String {
                     answer += piece
@@ -2758,7 +2904,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     }
                 }
                 if let reason = choice["finish_reason"] as? String {
-                    guard reason == "stop" else { throw VantaError(message: "Model response was interrupted or truncated: " + reason) }
+                    guard reason == "stop" else { throw VantaError(message: "Model response interrupted or truncated. No action taken.") }
                     complete = true
                     break // Terminal stop already confirms the complete response.
                 }
@@ -2771,27 +2917,43 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         r.httpBody = try await RequestPayload(values:body).encoded()
         let (data, response) = try await session.data(for: r)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if retry && [502,503,504].contains(code) {
-            try await Task.sleep(nanoseconds:350_000_000)
-            try Task.checkCancellation()
-            return try await request(messages,config:config,maxTokens:maxTokens,modeOverride:mode,retry:false)
+        let http = response as? HTTPURLResponse
+        trackQuota(http,key:streamKey)
+        if retry, let delay = ProviderIssue.backoff(http) {
+            throw RetrySignal.delayed(delay)
         }
-        try validateModelResponse(code)
-        return try decodeModelResponse(data)
+        try validateModelResponse(code,data:data,response:http)
+        return try decodeModelResponse(data,key:streamKey)
     }
 
-    private func validateModelResponse(_ code: Int) throws {
-        guard (200..<300).contains(code) else {
-            switch code {
-            case 401, 403: throw VantaError(message: "API key rejected. Check Settings.")
-            case 404: throw VantaError(message: "Model or endpoint not found. Check Settings.")
-            case 429: throw VantaError(message: "Free API rate limit reached. Try again shortly.")
-            default: throw VantaError(message: "Model API error \(code). Check model and connection.")
+    private func trackQuota(_ http:HTTPURLResponse?,key:String) {
+        if let raw = http?.value(forHTTPHeaderField:"x-ratelimit-remaining-requests"), let n = Int(raw), n >= 0 {
+            performance.stats[key]?.remaining = String(n)
+        }
+    }
+    private func retryProvider(_ messages:[[String:Any]],config:ModelConfig,maxTokens:Int,onPartial:((String)->Void)?,mode:Int) async throws -> String {
+        try Task.checkCancellation()
+        var next = config
+        let base = ModelHub.base(config.url.absoluteString)
+        if onPartial != nil, let account = try? KeyStore.account(base),
+           let id = UserDefaults.standard.string(forKey:"fallback26:"+account), id != config.model,
+           VisionModels.isKnownModel(id,endpoint:base), ModelHub.permits(id,from:config.model,endpoint:base) {
+            next = try ModelConfig(endpoint:base,model:id,key:config.key)
+            recordActivity("Fallback · "+id)
+        }
+        return try await request(messages,config:next,maxTokens:maxTokens,onPartial:onPartial,modeOverride:mode,retry:false)
+    }
+    private func validateModelResponse(_ code:Int,data:Data = Data(),response:HTTPURLResponse? = nil) throws {
+        guard (200..<300).contains(code) else { throw VantaError(message:ProviderIssue.message(code,data:data,response:response)) }
+    }
+    private func decodeModelResponse(_ data:Data,key:String) throws -> String {
+        if let root = try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
+            if root["error"] != nil { throw VantaError(message:ProviderIssue.message(200,data:data)) }
+            performance.stats[key]?.usage(root)
+            if let choices = root["choices"] as? [[String:Any]], let reason = choices.first?["finish_reason"] as? String, reason != "stop" {
+                throw VantaError(message:"Incomplete or filtered reply. No action taken.")
             }
         }
-    }
-
-    private func decodeModelResponse(_ data: Data) throws -> String {
         guard data.count <= 2_000_000, let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = obj["choices"] as? [[String: Any]],
               let msg = choices.first?["message"] as? [String: Any],
@@ -2874,12 +3036,13 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     @objc private func testConnection() {
-        guard applySettings(), let cfg = try? config() else { return }
+        guard applySettings(), let cfg = try? ModelConfig(endpoint:configuredEndpoint,model:configuredModel,key:savedKey) else { return }
         modelProbeGeneration += 1
         let token = modelProbeGeneration
         let ep = configuredEndpoint, id = configuredModel
         settingStatus.stringValue = "Testing image recognition…"
-        Task {
+        probeTask?.cancel()
+        probeTask = Task {
             do {
                 let duration = try await visionProbe(config: cfg)
                 guard token == modelProbeGeneration, endpoint.stringValue == ep, model.stringValue == id else { return }
@@ -2899,8 +3062,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     @objc private func compareModels() {
         saveKeyIfChanged()
         let ep = endpoint.stringValue, key = editingKey
-        let ordered = orderedModels(currentModelChoices(), endpoint: ep)
-        guard !key.isEmpty, !ordered.isEmpty else { settingStatus.stringValue = "Add your key and load models first."; return }
+        let ordered = orderedModels(currentModelChoices(), endpoint: ep).filter { ModelHub.permits($0,from:model.stringValue,endpoint:ep) }
+        guard !key.isEmpty || ModelHub.base(ep) == ModelHub.local, !ordered.isEmpty else { settingStatus.stringValue = "Add your key and load models first."; return }
         let candidates = Array(ordered.prefix(3))
         let alert = NSAlert()
         alert.messageText = "Compare \(candidates.count) vision models?"
@@ -2908,15 +3071,16 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         alert.addButton(withTitle: "Compare"); alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         modelProbeGeneration += 1; let token = modelProbeGeneration
-        Task {
+        probeTask?.cancel()
+        probeTask = Task {
             var results: [String: Double] = [:]
             for (index, id) in candidates.enumerated() {
-                guard token == modelProbeGeneration, endpoint.stringValue == ep else { return }
+                guard !Task.isCancelled, token == modelProbeGeneration, endpoint.stringValue == ep else { return }
                 settingStatus.stringValue = "Vision test \(index + 1) of \(candidates.count)…"
                 if let cfg = try? ModelConfig(endpoint: ep, model: id, key: key),
                    let seconds = try? await visionProbe(config: cfg) { results[id] = seconds }
             }
-            guard token == modelProbeGeneration, endpoint.stringValue == ep else { return }
+            guard !Task.isCancelled, token == modelProbeGeneration, endpoint.stringValue == ep else { return }
             storeLatency(results, endpoint: ep)
             let selected = model.stringValue
             model.removeAllItems(); model.addItems(withObjectValues: orderedModels(ordered, endpoint: ep))
@@ -3199,6 +3363,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func disableScreen() {
+        liveClock.reset()
         endObservation()
         screenOn = false; screenChecking = false; screenGeneration += 1
         screenHealthTask?.cancel(); screenHealthTask = nil; screenEngine.stop()
@@ -3291,8 +3456,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 return SCContentFilter(display: display, excludingApplications: shareable.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }, exceptingWindows: [])
             }
             if liveScreen {
-                let key = ScreenStreamKey(display:displayID,width:config.width,height:config.height,fps:liveFPS)
-                config.minimumFrameInterval = CMTime(value:1,timescale:CMTimeScale(liveFPS))
+                let rate = liveFPS
+                let key = ScreenStreamKey(display:displayID,width:config.width,height:config.height,fps:rate)
+                config.minimumFrameInterval = CMTime(value:1,timescale:CMTimeScale(rate))
                 config.queueDepth = 3
                 do {
                     let filter = screenEngine.key == key ? nil : try await filterForDisplay(fresh:false)
@@ -3372,6 +3538,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             async let native = observeNative(target,rich:hybrid,fresh:frame != nil)
             let image = try await ObservationEngine.next(self,target:target,mode:reasoningMode)
             let capturedAt = Date()
+            liveClock.frame = agent.now
             let captureTime = Date().timeIntervalSince(start)*1000
             try Task.checkCancellation()
             guard target == currentTarget() else { throw ScreenCaptureIssue.targetChanged }
@@ -3559,11 +3726,15 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         // Exact user-commanded launches do not need a model or screen capture.
         if restoring == nil, let name = AppLauncher.requestedName(text) {
+            let cached = spoken ? preparedApp : nil
             changeStatus("Finding app…")
             acceptingVoiceDuringPlan = true; resumeListening()
             work = Task {
                 do {
-                    let resolved = try await AppLauncher.lookup(name)
+                    let resolved:URL?
+                    if let cached, cached.name == name, agent.now-cached.at < 1.5, FileManager.default.fileExists(atPath:cached.url.path) {
+                        resolved = cached.url
+                    } else { resolved = try await AppLauncher.lookup(name) }
                     guard token == generation else { return }
                     guard let appURL = resolved else { startModel(token); return }
                     if trustedMode && !TrustedPolicy.safeApp(Bundle(url: appURL)?.bundleIdentifier ?? "", name: name) {
@@ -3621,6 +3792,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 if steps > 1 { phase(.starting) }
                 if requestScreenAllowed && !screenOn { throw ScreenCaptureIssue.permission }
                 watchFocus()
+                if trustedMode && requestScreenAllowed && !watchMouse() { takeOver("Mouse monitoring unavailable"); return }
                 let captured = screenOn && requestScreenAllowed ? try await currentFrame(maxAge: 0.9) : nil
                 let observedEpoch = focusEpoch
                 let system = """
@@ -4152,6 +4324,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     @objc private func stopAll() { stopSession(rememberOff: true) }
 
     private func stopSession(rememberOff: Bool) {
+        discoveryTask?.cancel(); quotaTask?.cancel(); probeTask?.cancel(); modelProbeGeneration += 1; modelListGeneration += 1
         if rememberOff { setScreenWanted(false); setHandsFreeWanted(false) }
         waitingForScreenSettings = false; waitingForVoiceSettings = false
         cancelBackground()
@@ -4292,11 +4465,14 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         gate = VoiceGate()
         lastAudioTime = agent.now
+        let meter = AudioMeterGate()
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             request.append(buffer)
             // Measure the input before it leaves the tap. Never retain microphone samples.
             let length = Int(buffer.frameLength)
             guard length > 0, let samples = buffer.floatChannelData?[0] else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard meter.reserve(at:now) else { return }
             var power: Float = 0
             let step = max(1,Int(buffer.stride))
             for i in stride(from:0,to:length,by:4) {
@@ -4304,13 +4480,13 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 power += value * value
             }
             let rms = sqrt(power / Float((length+3)/4))
-            let now = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
-                guard let self, token == self.voiceGeneration, self.recording,
-                      now - self.lastAudioTime >= 0.055 else { return }
+                defer { meter.release() }
+                guard let self, token == self.voiceGeneration, self.recording else { return }
                 self.lastAudioTime = now
                 let level = self.gate.sample(rms,at:now)
                 let active = now - (self.gate.lastSpeech ?? -10) < 0.22
+                if active { self.liveClock.speech = now }
                 if self.audioActive != active {
                     self.audioActive = active
                     self.mic.toolTip = active ? "Speech detected" : "Listening"
@@ -4422,6 +4598,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func commitVoice(_ token: Int) {
         guard token == voiceGeneration, recording, !interruptOnly, activeUtterance == nil, !lastPartial.isEmpty else { return }
         let text = lastPartial
+        let prepared = preparedApp
         let now = agent.now
         let normalized = text.lowercased().trimmingCharacters(in:.punctuationCharacters)
         if !pushToTalk, Steering.parse(text) == .instruction, let previous = lastVoiceCommit, normalized == previous.0, now-previous.1 < 0.85 {
@@ -4433,7 +4610,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if let speech = gate.lastSpeech { recordActivity(String(format:"Last detected audio → commit %.0f ms",max(0,now-speech)*1000)) }
         if pushToTalk { voiceOn = false }
         stopRecording()
+        preparedApp = prepared
         submit(text, spoken: true)
+        preparedApp = nil
     }
 
     private func restartRecognition() {
@@ -4450,7 +4629,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func stopRecording() {
-        prepTask?.cancel(); prepTask = nil; preflightName = nil
+        prepTask?.cancel(); prepTask = nil; preflightName = nil; preparedApp = nil
         micWatch?.cancel(); micWatch = nil
         audioActive = false
         dot.layer?.opacity = 1

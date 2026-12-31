@@ -184,3 +184,33 @@ enum SpeechLead {
         return String(text.prefix(1200).dropFirst(lead.count)).trimmingCharacters(in:.whitespacesAndNewlines)
     }
 }
+
+/// Speech receives every buffer. Metering permits one pending main-thread event.
+final class AudioMeterGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = false
+    private var next = 0.0
+    func reserve(at now:Double) -> Bool {
+        guard lock.try() else { return false }
+        defer { lock.unlock() }
+        guard !pending, now >= next else { return false }
+        pending = true; next = now+0.055
+        return true
+    }
+    func release() { lock.lock(); pending = false; lock.unlock() }
+}
+
+/// Shared monotonic timing only. No media or transcripts are retained.
+struct LiveSessionClock {
+    var speech:Double?
+    var frame:Double?
+    mutating func reset() { speech = nil; frame = nil }
+    var alignment:String {
+        guard let speech, let frame, abs(frame-speech) < 10 else { return "No recent voice/frame pair" }
+        return String(format:"Frame arrival relative to speech: %+.0f ms",(frame-speech)*1000)
+    }
+    static func samplingRate(_ desired:Int,thermal:ProcessInfo.ThermalState,lowPower:Bool) -> Int {
+        if thermal == .serious || thermal == .critical { return min(desired,4) }
+        return lowPower ? min(desired,8) : desired
+    }
+}

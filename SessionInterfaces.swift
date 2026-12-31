@@ -24,9 +24,8 @@ enum ChatAdapter {
     static func body(config:ModelConfig,messages:[[String:Any]],mode:Int,maxTokens:Int) -> [String:Any] {
         var body:[String:Any] = ["model":config.model,"messages":messages,"temperature":0.2,"max_tokens":maxTokens,"stream":false]
         if config.url.host == "integrate.api.nvidia.com", config.model == ModelConfig.defaultModel {
-            let budget = [256,1024,3072][mode]
-            body["reasoning_budget"] = budget
-            body["max_tokens"] = maxTokens + budget
+            // Vanta consumes a strict JSON decision or the exact probe digits.
+            body["chat_template_kwargs"] = ["enable_thinking":false]
         } else if config.url.host == "api.groq.com", config.model == "qwen/qwen3.8-27b" {
             body["reasoning_effort"] = ["none","low","high"][mode]
         }

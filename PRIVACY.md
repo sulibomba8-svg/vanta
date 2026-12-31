@@ -51,3 +51,7 @@ When Accessibility is authorized, a bounded native observation may supply the fo
 ### 2.5 native context
 
 With the eye, native context and OS access enabled, local discovery can read window titles, accessible control labels, static text, states and geometry. It excludes editable field values from the discovery index. Local window and control answers can appear in the popup or be spoken. The provider can receive up to eight untrusted control hints, role and window type alongside the screenshot and optional OCR during a screen request. Sensitive-word filtering is incomplete. Screen images and OCR can contain sensitive data. Turn off the eye before handling private content. Screen records and OCR regions are transient and separate from saved preferences. Diagnostics use counts and timing, without a tree dump.
+
+### 2.6 Model Hub
+
+Cloud keys remain scoped to the selected HTTPS base and stored in Keychain. The only plaintext HTTP exception is the fixed 127.0.0.1:11434 Ollama server. Vanta omits authentication there. Use only a trusted local installation. Check its own processing and forwarding rules. Model discovery and optional OpenRouter quota checks contact the provider. Saving fallback authorizes another eligible model at the same provider to receive the request on eligible service failures. Requests may contain approved screen context. Model health and usage counters live in process memory. Audio metering keeps no raw samples. Performance diagnostics include relative timing, without a recording.

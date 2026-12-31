@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6 — Model Hub and reliability
+
+Ten provider profiles, searchable vision models, OpenRouter quota diagnostics, NVIDIA request fixes, optional fallback and session metrics. Live capture responds to power and thermal pressure. Voice input can prepare app lookups and mouse takeover starts earlier during trusted screen planning. [Engineering report](ARCHITECTURE-2.6.md) · [Validation](TESTING-2.6.md).
+
 ## 2.5 — Advanced Screen Intelligence
 
 Settings opens at its final size and avoids redundant styling. Performance comparisons are advisory. Bounded native discovery, local window and control questions, incremental state, regional Vision OCR, overlap rejection, fresh control checks, switch verification, observation status, deferred editor creation, and provider interfaces. [Engineering report](ARCHITECTURE-2.5.md) · [Validation](TESTING-2.5.md).
