@@ -9,7 +9,7 @@ struct ProviderProfile {
 enum ModelHub {
     static let local = "http://127.0.0.1:11434/v1"
     static let profiles:[ProviderProfile] = [
-        .init("NVIDIA NIM",ModelConfig.defaultEndpoint,[ModelConfig.defaultModel,"nvidia/nemotron-nano-12b-v2-vl"]),
+        .init("NVIDIA NIM",ModelConfig.defaultEndpoint,[ModelConfig.defaultModel]),
         .init("OpenRouter","https://openrouter.ai/api/v1"),
         .init("Groq","https://api.groq.com/openai/v1",["qwen/qwen3.8-27b"]),
         .init("OpenAI GPT","https://api.openai.com/v1",["gpt-4.1-mini","gpt-4.1","gpt-4o-mini"]),
@@ -26,6 +26,12 @@ enum ModelHub {
         if raw.hasSuffix("/chat/completions") { raw.removeLast("/chat/completions".count) }
         return raw
     }
+    static func nim(_ endpoint:String) -> Bool {
+        URL(string:base(endpoint))?.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) == "integrate.api.nvidia.com"
+    }
+    static func allows(_ id:String, endpoint:String) -> Bool {
+        !nim(endpoint) || id == ModelConfig.defaultModel
+    }
     static func profile(_ endpoint:String) -> ProviderProfile {
         let value = base(endpoint)
         return profiles.first { $0.base == value } ?? profiles.last!
@@ -33,13 +39,14 @@ enum ModelHub {
     static func billing(_ id:String,endpoint:String) -> String {
         let ep = base(endpoint)
         if ep == local { return "Local server · check model hosting" }
-        if ep == profiles[1].base && (id.hasSuffix(":free") || id == "openrouter/free") { return "Free route · limits apply" }
+        if ep == profiles[1].base && (id.hasSuffix(":free") || id == "openrouter/free") { return "Free route · quota unconfirmed" }
         return "API usage may be billed"
     }
     static func permits(_ id:String,from selected:String,endpoint:String) -> Bool {
-        !billing(selected,endpoint:endpoint).hasPrefix("Free") || billing(id,endpoint:endpoint).hasPrefix("Free")
+        allows(id,endpoint:endpoint) && (!billing(selected,endpoint:endpoint).hasPrefix("Free") || billing(id,endpoint:endpoint).hasPrefix("Free"))
     }
     static func isVision(_ id:String,metadata:[String:Any],endpoint:String) -> Bool {
+        guard allows(id,endpoint:endpoint) else { return false }
         let arch = metadata["architecture"] as? [String:Any]
         if let modes = (arch?["input_modalities"] ?? metadata["input_modalities"] ?? metadata["supported_modalities"]) as? [String] {
             return modes.contains { $0.lowercased() == "image" }
@@ -84,7 +91,7 @@ enum ProviderIssue {
         case 429:
             let retry = response?.value(forHTTPHeaderField:"Retry-After").flatMap(Int.init)
             let wait = retry.map { $0 > 0 && $0 <= 86400 ? " Retry after \($0)s." : "" } ?? ""
-            let daily = !detail.contains("not exceeded") && !detail.contains("no daily") && ["daily limit exceeded","daily quota exceeded","free-models-per-day","requests per day exceeded"].contains { detail.contains($0) }
+            let daily = !detail.contains("not exceeded") && !detail.contains("no daily") && ["daily limit exceeded","daily quota exceeded","requests per day exceeded"].contains { detail.contains($0) }
             reason = (daily ? "Provider reports a daily limit." : "Rate limited. Check model availability and provider limits.") + wait
         case 500...599: reason = "Provider temporarily unavailable."
         default: reason = "Provider rejected the request. Check account and model settings."

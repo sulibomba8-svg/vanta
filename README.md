@@ -6,21 +6,22 @@ Vanta is a compact Mac assistant. Ask by voice or text, share a screen when you 
 
 ## Status
 
-**[Vanta 2.7](https://github.com/sulibomba8-svg/vanta/releases/tag/v2.7)** · macOS 14+ · Apple Silicon and Intel
+**[Vanta 2.8](https://github.com/sulibomba8-svg/vanta/releases/tag/v2.8)** · macOS 14+ · Apple Silicon and Intel
 
-## What's new in 2.7
+## What's new in 2.8
 
-- Follow pointer actions with Prism. Its split, faceted marker shows where Vanta is acting. Green means a result was verified. Orange means the outcome is still unknown.
-- Open Settings → General to customize Prism, outline matched controls, show the movable live HUD or replay recent events without sending input.
-- With takeover enabled, typing or using the mouse pauses monitored desktop work. A new speech partial can suspend pending work before the instruction is complete.
-- Pin a screen model in Model Hub. Review provider-reported capabilities and median and p95 response times.
-- Live screen sessions reuse an unchanged image after macOS confirms the frame is idle. Broken stream fragments now stop the reply.
+- Ask “What can I click?” or “Qué controles hay” to list controls in the active window. Turn on the eye and native app context in Vision, and allow Accessibility.
+- Vanta can now target a specific control by reference. If the control moves or the target is ambiguous, Vanta stops. Clicks based on coordinates alone require review, even in Trusted Mode.
+- Vanta checks for changes such as a selected tab, a checked box or a newly focused field. An uncertain result can pause automation for review.
+- Prism adds status shapes and the live HUD shows the target app and evidence behind an action.
+- Choose an on-device recognition language in Voice. Try “pausa”, “reanuda” and “detente”.
+- Live Mode can skip repeated image processing on idle frames. Model Hub handles queued responses and quota warnings more carefully. NVIDIA’s hosted endpoint uses Nemotron 3 Nano Omni only.
 
-[Release notes](RELEASE-2.7.md) · [Test results and known limits](TESTING-2.7.md) · [Architecture](ARCHITECTURE-2.7.md) · [Repository audit](AUDIT-2.7.md)
+[Release notes](RELEASE-2.8.md) · [Test results and known limits](TESTING-2.8.md) · [Architecture](ARCHITECTURE-2.8.md) · [Repository audit](AUDIT-2.8.md)
 
 ## Install
 
-[Download for Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.7/Vanta-2.7-arm64.zip) · [Download for Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.7/Vanta-2.7-x86_64.zip)
+[Download for Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.8/Vanta-2.8-arm64.zip) · [Download for Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.8/Vanta-2.8-x86_64.zip)
 
 Extract the ZIP and move **Vanta.app** to Applications. Already installed? Open **Settings → About & updates** to check for updates.
 
@@ -44,11 +45,11 @@ Choose **Live HUD** from the menu bar. Drag its background to move it, use − t
 - Open **Settings → Model Hub**. Choose NVIDIA, OpenRouter, Groq, OpenAI, Claude, Gemini, DeepSeek, xAI, local Ollama or a custom HTTPS endpoint. Save the provider key in Keychain, or run Ollama locally without a key. Load and search the catalog, then select an image-capable model. Some providers may have no compatible model available. Custom catalogs must declare image input.
 - Use **Test Connection** before sharing private material. Synthetic image probes and speed comparisons consume quota. You can pin a model for screen requests, choose a same-provider text fallback, cap request attempts per launch or restrict chat to OpenRouter free routes. Check quota where available. Set spending limits directly with your provider.
 - **Microphone:** start a hands-free voice conversation. Speak, pause briefly, and Vanta displays an animated text reply below the island. Optional native spoken replies are available in Settings → Voice (off by default), with system voice and speed selection. Choose hands-free or click-to-talk (start/send). In hands-free mode, start speaking to interrupt a spoken response — no wake phrase. On-device recognition suppresses playback-like words to reduce false interruptions; wait for Listening, then continue your command. Voice processing is best effort and depends on your microphone and language. Click the microphone as a fallback. The text reply always remains available.
-- **Eye:** opt in to screen context. With persistent system permission, Vanta captures the display containing the active application window when a request needs it. If permission is unavailable or fails, the eye can open Apple’s display picker for explicit session-scoped sharing. The selected display must contain the active target. Default capture is on demand. Settings → Vision → Keep a live local display session enables an optional persistent ScreenCaptureKit stream after the first screen request or local capture test, with 4/8/12 fps options. It retains at most one current local pixel buffer, samples coarse changes locally, and never continuously uploads frames. Screen images and optional locally recognized text are sent to your selected provider only during that request. Picker sharing stays on demand. Turn screen text recognition off in Vision. Use the gear → Vision → Test screen capture for a local no-upload diagnostic, or Select display to recover without repeated global permission prompts. Enable persistent screen access opens the macOS privacy pane. Vanta remembers eye and hands-free microphone choices when global access remains granted; picker authorization is session-scoped and must be selected again if lost or after relaunch.
+- **Eye:** opt in to screen context. With persistent system permission, Vanta captures the display containing the active application window when a request needs it. If permission is unavailable or fails, the eye can open Apple’s display picker for explicit session-scoped sharing. The selected display must contain the active target. Default capture is on demand. Settings → Vision → Keep a live local display session enables an optional persistent ScreenCaptureKit stream after the first screen request or local capture test, with 4/8/12 fps options. It keeps a single-slot pixel buffer and can retain the latest processed live image for reuse, samples coarse changes locally, and never continuously uploads frames. Screen images and optional locally recognized text are sent to your selected provider only during that request. Picker sharing stays on demand. Turn screen text recognition off in Vision. Use the gear → Vision → Test screen capture for a local no-upload diagnostic, or Select display to recover without repeated global permission prompts. Enable persistent screen access opens the macOS privacy pane. Vanta remembers eye and hands-free microphone choices when global access remains granted; picker authorization is session-scoped and must be selected again if lost or after relaunch.
 - **Gear:** open Settings directly from the island or menu bar, without expanding anything. **Chevron:** expand the island for typed messages, the last reply, conversation history, copy, task activity, current screen target, and Settings. Control–Option–V opens the composer when the shortcut is available. Vanta automatically recognizes task requests. In normal mode, each model-proposed action requires explicit approval. Mouse and keyboard actions require screen context, Accessibility permission, and the original target app/window/display. Native accessibility button presses are preferred where available. After input, Vanta distinguishes a dispatched action from a visible screen change; neither proves goal completion.
 - **Immediate commands** — A new request replaces the active or paused task, including a pending approval. Previously dispatched input cannot be undone. Say “pause”, “resume” or “stop”. For an independent text question, try “Meanwhile, what is 14 times 6?” or open Agent. One parallel question can run alongside one desktop task.
 - **Open apps:** say or type “Open Notes,” “Launch Safari,” or the exact installed app name. Native macOS app launching and normal exact-name quitting work without an API request or screen capture; quitting never force-closes apps, and save dialogs remain under your control. More complex model-planned tasks can propose app launching as well.
-- **Shield (Trusted Mode):** read the warning and authenticate with macOS password or Touch ID. Supported routine actions execute without individual confirmation. Unsupported, sensitive, or unverifiable actions stop the task; disable Trusted Mode to review a supported action manually. The mode expires after 30 minutes, and Stop or Quit disables it.
+- **Shield (Trusted Mode):** read the warning and authenticate with macOS password or Touch ID. Eligible routine actions can execute without individual confirmation. Coordinate-only clicks require review. Unsupported, sensitive, or unverifiable actions stop the task; disable Trusted Mode to review a supported action manually. The mode expires after 30 minutes, and Stop or Quit disables it.
 - **Stop (⌃⌥Esc when available):** cancel the active request, disable Trusted Mode and turn off both the microphone and screen context. Vanta's menu-bar item also provides Clear conversation, Trusted Mode, Stop, Settings and Quit.
 
 Provider API keys are isolated by endpoint. Free quotas and available vision models vary. Choose from Vanta’s filtered image-input model list. Provider documentation: [NVIDIA](https://build.nvidia.com/), [OpenRouter](https://openrouter.ai/docs/quickstart), [Groq](https://console.groq.com/docs/openai).
@@ -70,6 +71,8 @@ The application remains one native Swift/AppKit process. ScreenEngine owns a sco
 | RealtimeEngine | Partial: existing streamed provider replies and task cancellation; multimodal coordination planned |
 | AudioEngine | Partial: existing native microphone and speech recognition |
 | ModelRouter | Ten profiles, vision filtering, optional measured routing and fallback |
+| PerceptionEngine | Native role classification, grouped controls and optional OCR matches |
+| GroundingEngine | Reference binding, overlap checks and state verification |
 | ActionEngine | Shared point mapping, event batches and native validation |
 | SafetyEngine | Partial: existing permission, trusted-action, confirmation and cancellation checks |
 | MemoryEngine | Partial: existing session history, explicit preferences and recent screen frame |

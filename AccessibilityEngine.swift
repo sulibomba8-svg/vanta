@@ -9,10 +9,7 @@ struct ControlRecord: Equatable {
     var focused = false
     var actions: [String] = []
     var name: String { label.isEmpty ? detail : label }
-    var isControl: Bool {
-        ["AXButton","AXTab","AXCheckBox","AXRadioButton","AXPopUpButton","AXTextField",
-         "AXTextArea","AXMenuItem","AXMenuButton","AXSwitch","AXLink","AXComboBox"].contains(role)
-    }
+    var isControl:Bool { PerceptionEngine.control(self) }
 }
 
 enum AccessibilityEngine {
@@ -25,7 +22,7 @@ enum AccessibilityEngine {
               CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, extent = CGSize.zero
         guard AXValueGetValue(p as! AXValue,.cgPoint,&point), AXValueGetValue(s as! AXValue,.cgSize,&extent),
-              extent.width > 0, extent.height > 0, point.x.isFinite, point.y.isFinite else { return nil }
+              extent.width.isFinite, extent.height.isFinite, extent.width > 0, extent.height > 0, point.x.isFinite, point.y.isFinite else { return nil }
         return CGRect(origin:point,size:extent)
     }
     static func safe(_ value: String) -> String {
@@ -72,23 +69,22 @@ enum AccessibilityEngine {
             let data = batch(node,["AXRole","AXSubrole","AXTitle","AXDescription","AXIdentifier","AXPosition","AXSize","AXEnabled","AXSelected"])
             guard let kind = data["AXRole"] as? String, !safe(kind).isEmpty else { partial = true; continue }
             let sub = data["AXSubrole"] as? String ?? ""
-            if !sub.isEmpty && safe(sub).isEmpty { partial = true; continue }
+            if kind == "AXSecureTextField" || (!sub.isEmpty && safe(sub).isEmpty) { partial = true; continue }
             var item = ControlRecord(path:path,parent:parent,role:kind)
             item.subrole = sub
-            item.label = safe(data["AXTitle"] as? String ?? "")
+            let title = data["AXTitle"] as? String ?? ""
+            let detail = data["AXDescription"] as? String ?? ""
+            if TrustedPolicy.sensitiveText(title) || TrustedPolicy.sensitiveText(detail) { partial = true; continue }
+            item.label = safe(title)
             item.detail = safe(data["AXDescription"] as? String ?? "")
             item.identifier = safe(data["AXIdentifier"] as? String ?? "")
             item.bounds = geometry(data["AXPosition"],data["AXSize"])
             item.enabled = data["AXEnabled"] as? Bool
             item.selected = data["AXSelected"] as? Bool
             item.focused = focused.map { CFEqual(node,$0) } ?? false
-            if ["AXStaticText","AXCheckBox","AXRadioButton","AXSwitch"].contains(kind) {
+            if ["AXStaticText","AXCheckBox","AXRadioButton","AXSwitch","AXTab"].contains(kind) {
                 let value = batch(node,["AXValue"])["AXValue"]
                 item.value = safe(value as? String ?? (value as? NSNumber)?.stringValue ?? "")
-            }
-            if item.isControl && ready() {
-                var names:CFArray?
-                if AXUIElementCopyActionNames(node,&names) == .success { item.actions = Array(((names as? [String]) ?? []).prefix(8)) }
             }
             nodes.append(item)
             guard depth < 6, queue.count < 64, ready() else { partial = true; continue }
@@ -101,7 +97,7 @@ enum AccessibilityEngine {
             } else if !item.isControl { partial = true }
         }
         guard !Task.isCancelled, AXIsProcessTrusted(), !meta.isEmpty else { return nil }
-        let hints = nodes.filter { $0.isControl && !$0.name.isEmpty && !["AXTextField","AXTextArea"].contains($0.role) }
+        let hints = nodes.filter { $0.isControl && !$0.name.isEmpty && PerceptionEngine.kind($0) != .field }
         var result = AccessibilityObservation(focusedRole:role,windowType:meta["AXSubrole"] as? String ?? "",modal:modal,
             controls:hints.prefix(8).map { $0.role+": "+String($0.name.prefix(60)) },
             elapsed:(ProcessInfo.processInfo.systemUptime-start)*1000)
@@ -155,7 +151,8 @@ extension AccessibilityEngine {
             parts.append(axString(window,kAXSubroleAttribute))
             parts.append((axAttribute(window,kAXModalAttribute) as? Bool) == true ? "modal" : "regular")
         }
-        return parts.joined(separator: "|")
+        // A literal separator in a label must not change field boundaries.
+        return parts.map { $0.replacingOccurrences(of:"%",with:"%25").replacingOccurrences(of:"|",with:"%7C") }.joined(separator:"|")
     }
 
 }

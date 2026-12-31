@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8 — More precise desktop actions
+
+Step-specific control references, native state checks, safer manual review, idle image reuse, Prism status shapes, recognition languages and hosted NVIDIA restrictions. [Changes](RELEASE-2.8.md) · [Architecture](ARCHITECTURE-2.8.md) · [Validation](TESTING-2.8.md)
+
 ## 2.7 — Prism
 
 Passive Prism pointer, optional Focus outline, live HUD and read-only event replay. Keyboard takeover, safer speech timing, idle-image reuse, pinned screen models and provider diagnostics. [Release notes](RELEASE-2.7.md) · [Engineering](ARCHITECTURE-2.7.md) · [Tests](TESTING-2.7.md).

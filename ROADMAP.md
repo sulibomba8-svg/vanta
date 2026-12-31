@@ -1,52 +1,48 @@
 # Vanta roadmap
 
-## Current release · 2.7
+## Current release · 2.8
 
-[What's new](RELEASE-2.7.md) · [Architecture](ARCHITECTURE-2.7.md) · [Validation](TESTING-2.7.md) · [Comparison](SKYDIVE-RESEARCH.md)
+[What's new](RELEASE-2.8.md) · [Architecture](ARCHITECTURE-2.8.md) · [Validation](TESTING-2.8.md) · [Comparison](SKYDIVE-RESEARCH.md)
 
-### Shipped
+### Shipped with local coverage
 
-- Prism and Focus for pointer targets, adjustable motion and accent, a movable HUD, typed action events and read-only session replay.
-- Generation checks, keyboard takeover, immediate partial-speech suspension, complete input batches and separate dispatch and verification states.
-- Screen model pinning, provider-reported capabilities, malformed stream rejection, response percentiles and session diagnostics.
-- Local idle-frame reuse and a stale transcript guard. Original screenshot recovery remains available.
+- Ask for a partial list of controls. Bind a click or move to a named native element, reject overlapping or stale references, and check supported state transitions.
+- Require review of coordinate-only clicks and further input after uncertain effects. Validate shared observations before returning them to any caller.
+- Reuse eligible idle samples and track layout changes without storing a history of coordinates. Add Prism status shapes, HUD context, language selection and Spanish steering.
+- Constrain NVIDIA hosted inference to Nemotron 3 Nano Omni. Improve queued response handling and automatic model eligibility.
 
-### Partial and awaiting device checks
+### Partial or awaiting field tests
 
-- Prism has a passive overlay fixture. Verify actual click alignment on mixed-scale displays, full-screen apps and rapid monitor changes. No drag, right-click or speculative typing animations.
-- Live Mode uses local frames and on-device speech. Evaluate explicit-consent WebRTC and WebSocket sessions, translation, echo cancellation and recovery on real networks. Keep audio and frame ownership bounded.
-- Check physical takeover, switch and text verification, screen access across updates, and sustained power and memory on both processor families. Verify provider responses with authorized accounts.
-- Session history is volatile. Replaying real input requires fresh evidence and a separate confirmation policy. Keep destructive replay disabled.
-- Median time changes against 2.6 were startup +0.6%, layout -0.7%, replacement -3.3%. Positive values mean slower results. Review cold launch, layout and replacement outliers with every release. See the linked validation report for paired medians, p95 and peak memory.
+- AppKit and simulated controls cover only part of desktop use. Validate Safari forms, Finder navigation, TextEdit selections and Settings toggles on physical Intel and Apple Silicon Macs. Include multi-display changes, permission recovery, voice interruption and manual takeover.
+- OCR corroboration cannot establish intent. Extend coverage for scrolling, repeated labels, custom web content and modal transitions. Keep ambiguous clicks supervised.
+- Measure sustained capture memory, power, audio latency, frame age and actual cursor alignment. Verify routing, usage, cost and timeouts with authorized provider accounts. Speech availability depends on installed languages.
+- Combined medians against 2.7 improved 0.8% for startup but regressed 1.7% for layout and 3.0% for simulated replacement. Profile startup outliers, settings construction and task handoff next. [Measurements](TESTING-2.8.md). macOS 14+, Swift/AppKit and existing system frameworks remain the baseline.
 
-## Planned · 2.8 — Advanced computer intelligence
+## 2.9 · Advanced Autopilot
 
-- Improve structured element identification, spatial grounding, layout tracking and coordinate accuracy.
-- Test target accuracy across displays, zoom levels and moving windows. Verify effects after keyboard, mouse and native actions.
-- Improve planning and contextual memory. Show the target, progress and recovery options without obscuring controls.
-- Strengthen defenses against instructions embedded in screen content. Keep consequential actions subject to review.
+Start with external-app accuracy and failed-action diagnosis. Add user-reviewed recovery checkpoints for longer tasks, interruption during planning, and task-specific proof of results. Require a fresh observation and consent on resume. Test duplicate prevention after delays and application restarts. Keep automatic destructive replay disabled. Evaluate scrolling, right-click and drag only with reliable target and outcome tests.
 
-## Planned · 2.9 — Supervised Autopilot
+## 3.0 · Unified integration
 
-- Add resumable checkpoints and background coordination for long tasks. Allow new instructions during a task.
-- On takeover, invalidate stale plans and approvals. Recheck the target before resuming and prevent duplicate input.
+Separate the main delegate's observation, audio, safety, event and session lifecycles. Validate cancellation, permission changes and memory cleanup across all engines. Keep discrete screenshots as fallback. Prototype provider-independent, explicit-consent realtime sessions with bounded queues, reconnection, device selection, translation and echo handling.
 
-## Planned · 3.0 — Unified architecture
+## 3.1 · Adaptive intelligence
 
-- Integrate live sessions, model routing, memory and action verification behind independent interfaces.
-- Expand provider adapters and add account sign-in only where officially supported for API use. Verify billing and permissions separately.
-- Validate privacy, consent, cancellation and recovery across the full desktop workflow.
+Route by measured task quality, latency, reliability, context and real provider cost. Preserve manual control. Add spend limits where prices are verifiable, provider-specific adapters and authorized account flows. Tune energy and thermal behavior from sustained profiles.
 
-## Planned · 3.1 — Adaptive intelligence
+## 3.2 · Unified Vanta platform
 
-- Route by task complexity, model capability, context limits, reliability, latency and cost. Preserve manual selection.
-- Add task-specific benchmarks, clearer cost estimates and enforceable spend limits where pricing is reliable.
-- Adapt resource use to sustained CPU, memory, power and thermal measurements.
+Integrate Prism, multimodal input, control mapping and supervised Autopilot. Publish measured action accuracy, overlay alignment, recovery and end-to-end timing across displays, devices, networks and supported providers.
 
-## Target · 3.2 — Unified desktop assistant
+## Longer-term milestones
 
-- Refine CursorEngine animation, accessibility and measured event-to-display latency across mixed-scale displays.
-- Validate continuous multimodal sessions, visual guidance and supervised long-running tasks across supported providers.
-- Publish real-device reliability, recovery, action accuracy and end-to-end latency results. Document unsupported combinations.
+| Target | Product goal | Evidence required before advancing |
+|---|---|---|
+| 4.0 · Workspace | Projects, reusable workflows and app integrations | Project isolation, reliable import/export, editable steps |
+| 5.0 · Creator | Coding, research, documents, media and creative workflows | App-specific validation, provenance and review before saving |
+| 6.0 · Autonomous | Persistent projects and coordinated background tasks | Bounded permissions, visible cancellation, crash recovery and duplicate prevention |
+| 7.0 · Connect | Collaboration and optional cross-device synchronization | Consent, revocation, conflict resolution and secure transport |
+| 8.0 · Intelligence | Multimodal reasoning and controllable personalization | Repeatable quality tests, transparent memory controls and sustained reliability |
+| 9.0 · Vanta One | Production readiness | Physical-device matrix, security and privacy review, accessibility, stable signing and notarization, tested updates and rollback, support documentation and recovery drills |
 
-Future milestones are targets. Each release moves verified changes into the current summary and carries unfinished requests forward.
+These milestones have no fixed deadlines. Keep 9.0 open until release criteria are met. Afterward, possible public generation names include One, Orbit, Nexus, Ascend and Infinity. Keep engineering versions for compatibility. [Changelog](CHANGELOG.md) · [Release archive](https://github.com/sulibomba8-svg/vanta/releases)

@@ -5,18 +5,20 @@ struct ScreenStateEngine {
     private(set) var target:ScreenTarget?
     private(set) var records:[String:ControlRecord] = [:]
     private(set) var native:AccessibilityObservation?
+    private(set) var delta = LayoutDelta()
     private(set) var revision = 0
     private(set) var rich = false
     mutating func update(_ value:AccessibilityObservation, target:ScreenTarget, rich:Bool) {
         let switched = self.target != target || native?.windowTitle != value.windowTitle || native?.windowBounds != value.windowBounds
         var changed = switched || native?.focusedRole != value.focusedRole || native?.modal != value.modal
         if switched { records.removeAll(keepingCapacity:true) }
+        delta = LayoutDelta()
         var found = Set<String>()
         for node in value.nodes {
             found.insert(node.path)
-            if records[node.path] != node { records[node.path] = node; changed = true }
+            if records[node.path] != node { delta.compare(records[node.path],node); records[node.path] = node; changed = true }
         }
-        for id in records.keys.filter({ !found.contains($0) }) { records.removeValue(forKey:id); changed = true }
+        for id in records.keys.filter({ !found.contains($0) }) { delta.disappeared += 1; records.removeValue(forKey:id); changed = true }
         if changed { revision += 1 }
         self.target = target; native = value; self.rich = rich
     }
@@ -69,9 +71,10 @@ enum ElementResolver {
 }
 
 enum LocalQuestion {
-    case window, focus, named(String,String)
+    case window, focus, inventory, named(String,String)
     static func parse(_ text:String) -> Self? {
         let q = text.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:"? "))
+        if ["what controls are here","list controls","what can i click","qué controles hay"].contains(q) { return .inventory }
         if ObservationEngine.focusedRoleQuestion(q) { return .focus }
         if ["what window is active","which window is active"].contains(q) { return .window }
         for (prefix,role) in [("where is the button ","AXButton"),("where is the text field ","AXTextField")] {
@@ -87,6 +90,10 @@ enum LocalQuestion {
     func answer(_ value:AccessibilityObservation?,target:ScreenTarget) -> String? {
         guard let value else { return nil }
         switch self {
+        case .inventory:
+            let list = value.nodes.filter { $0.isControl && !$0.name.isEmpty && PerceptionEngine.kind($0) != .field && $0.enabled != false }
+            guard !list.isEmpty else { return nil }
+            return "Visible controls (partial) · "+list.prefix(10).map { $0.name+" ("+String($0.role.dropFirst(2))+")" }.joined(separator:", ")
         case .window: return value.windowTitle.isEmpty ? nil : "Window · "+value.windowTitle
         case .focus: return value.focusedRole.isEmpty ? nil : "Focused control · "+value.focusedRole
         case let .named(role,name):
@@ -132,17 +139,18 @@ enum LocalQuestion {
         let task = Task { [reader] in
             _ = await prior?.value
             guard !Task.isCancelled else { return nil as AccessibilityObservation? }
-            return await reader(target.pid,rich)
+            guard let value = await reader(target.pid,rich), !Task.isCancelled else { return nil }
+            if let w = value.windowBounds, let expected = target.windowBounds,
+               abs(w.minX-expected.minX)>3 || abs(w.minY-expected.minY)>3 || abs(w.width-expected.width)>3 || abs(w.height-expected.height)>3 {
+                return nil
+            }
+            return value
         }
         job = task; reads += 1
         let value = await task.value
         guard ticket == token else { return nil }
         job = nil
         guard !Task.isCancelled, let value else { state = ScreenStateEngine(); return nil }
-        if let w = value.windowBounds, let expected = target.windowBounds,
-           abs(w.minX-expected.minX)>3 || abs(w.minY-expected.minY)>3 || abs(w.width-expected.width)>3 || abs(w.height-expected.height)>3 {
-            state = ScreenStateEngine(); return nil
-        }
         state.update(value,target:target,rich:rich)
         return value
     }

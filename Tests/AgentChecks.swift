@@ -15,6 +15,23 @@ extension Vanta {
         }
         try await ScreenChecks.run(check)
         try PrismChecks.run(check)
+        try GroundingChecks.run(check)
+        let nim = ModelConfig.defaultEndpoint
+        let omni = ModelConfig.defaultModel
+        try check(VisionModels.filter([["id":"other","input_modalities":["image"]],["id":omni]],endpoint:nim) == [omni],"NIM only lists Omni")
+        try check(!VisionModels.isKnownModel("other",endpoint:nim) && !ModelHub.permits("other",from:omni,endpoint:nim),"NIM cache and fallback policy")
+        try check((try? ModelConfig(endpoint:nim+"/chat/completions",model:"other",key:"fixture")) == nil,"NIM request guard")
+        let mismatched = ObservationCoordinator { _,_ in
+            try? await Task.sleep(nanoseconds:4_000_000)
+            var sample = AccessibilityObservation(focusedRole:"",windowType:"",modal:false,controls:[],elapsed:0)
+            sample.windowBounds = CGRect(x:0,y:90,width:250,height:500)
+            return sample
+        }
+        let fixtureTarget = ScreenTarget(pid:33,displayID:1,windowID:55,windowBounds:CGRect(x:0,y:0,width:250,height:500),appName:"Fixture")
+        async let firstRead = mismatched.observe(fixtureTarget,rich:true)
+        async let secondRead = mismatched.observe(fixtureTarget,rich:true)
+        let reads = await (firstRead,secondRead)
+        try check(reads.0 == nil && reads.1 == nil && mismatched.reads == 1,"coalesced native reads both reject moved window")
         let rate = TokenTariff(["pricing":["prompt":"0.000001","completion":"0.000002"]])
         try check(rate?.example.contains("0.00200") == true && TokenTariff([:]) == nil,"pricing only from numeric provider metadata")
         let simulated = Vanta()
@@ -105,6 +122,9 @@ extension Vanta {
         let fixture = FixtureScreenSession()
         let engine = ScreenEngine(makeSession:{ fixture },requiresFilter:false)
         let a = try await engine.next(key:key,filter:nil,config:cfg)
+        let sample = VisualSample(Data([1]),VisualIndex(),a,track:false)
+        let cached = ScreenFrame(jpeg:sample.jpeg,capturedAt:Date(),displayID:1,bounds:.zero,targetPID:33,recognizedText:"",target:fixtureTarget,fingerprint:sample.fingerprint,regions:nil,change:nil,dataURL:sample.dataURL,accessibility:nil,liveImage:a,processedSample:sample,options:4)
+        try check(cached.reusableSample(image:a,target:fixtureTarget,options:4) != nil && cached.reusableSample(image:a,target:fixtureTarget,options:0) == nil,"idle reuse requires matching processing options")
         let b = try await engine.next(key:key,filter:nil,config:cfg)
         try check(a.width == 16 && b.width == 16 && engine.starts == 1 && fixture.calls == 2,"persistent session reuse")
         fixture.error = ScreenStreamError.timeout
@@ -232,6 +252,8 @@ extension Vanta {
         await Task.yield()
         try check(!busy && pending == nil && agent.current == nil,"stop invalidates the active task")
         try check(!ScreenCaptureIssue.isPermission(ScreenCaptureIssue.targetChanged),"focus change classified")
+        try check(!ProviderIssue.message(429,data:Data(#"{"error":{"message":"free-models-per-day"}}"#.utf8)).contains("daily"),"bucket name alone does not prove exhaustion")
+        try check((try? validateModelResponse(202)) == nil,"queued response is not completion")
         try check((try? validateModelResponse(429)) == nil,"provider limit classified")
         try check(try await AppLauncher.lookup("Notes") != nil,"async app discovery")
         let box = CGRect(x:-1920,y:200,width:1920,height:1080)

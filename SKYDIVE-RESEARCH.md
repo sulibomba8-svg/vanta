@@ -1,8 +1,8 @@
-# Skydive and Vanta 2.7
+# Skydive and Vanta 2.8
 
-Research snapshot for the 2.7 cycle. P0 = safety or correctness, P1 = next major engineering work, P2 = later refinement. This comparison covers public behavior and Vanta source. It is not a head-to-head benchmark.
+Research snapshot for the 2.8 cycle. P0 = safety or correctness, P1 = next major engineering work, P2 = later refinement. This comparison covers public behavior and Vanta source. It is not a head-to-head benchmark.
 
-| Area | Public Skydive evidence | Vanta 2.7 and remaining work | Priority |
+| Area | Public Skydive evidence | Vanta 2.8 and remaining work | Priority |
 |---|---|---|---|
 | Screen transport | OpenAI describes live desktop video continuing during actions [1]. | Optional ScreenCaptureKit, one recent local frame, 4/8/12 fps with power ceilings. Requests still use discrete images. Measure dropped frames and age across monitors. | P1 |
 | Speech | Voice reaches the model as audio tokens [1]. | On-device Speech partials, bounded level updates and speech synthesis. No remote audio stream. Test noisy speakers, languages and echo. | P1 |
@@ -30,7 +30,7 @@ Keep local observation and inference transport separate. WebRTC offers a media p
 5. [Independent OSWorld evaluation repository](https://github.com/xlang-ai/OSWorld) and [OSWorld Verified](https://xlang.ai/blog/osworld-verified). Vanta has no OSWorld score.
 6. [OpenAI Agents SDK realtime transport reference](https://github.com/openai/openai-agents-js/blob/main/.agents/references/realtime-transport-audio-and-events.md)
 
-## Public evidence and 2.7 coverage
+## Public evidence and 2.8 coverage
 
 The categories below concern Vanta. They make no assumptions about private implementations.
 
@@ -52,3 +52,13 @@ The categories below concern Vanta. They make no assumptions about private imple
 | WebSocket | Persistent duplex event stream, ordered transport can stall behind earlier data. The client must pace media, bound queues and handle reconnect. | Compare against WebRTC using the same capture budget. [Gemini Live guide](https://ai.google.dev/gemini-api/docs/live-api/get-started-sdk) illustrates a separate provider session. |
 
 These are architectural tradeoffs. No remote media latency comparison was run. Apple's [mouse passthrough](https://developer.apple.com/documentation/appkit/nswindow/ignoresmouseevents), [screen backing scale](https://developer.apple.com/documentation/appkit/nsscreen/backingscalefactor) and [application exclusion filter](https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init(display:excludingapplications:exceptingwindows:)) inform the overlay. Geometry uses desktop points, with layer scale used for drawing. Display reconfiguration invalidates screen work. Per-display alignment still needs hardware testing.
+
+## Control evidence and provider boundaries
+
+Vanta now binds native targets locally and checks specific, observable effects. The checkbox and edit fixtures exercise real AppKit controls. External desktop accuracy is still open. [Apple’s Accessibility hit test](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition) uses screen coordinates with a top-left origin. Keep AppKit overlay conversion separate from input.
+
+[NVIDIA’s model documentation](https://docs.nvidia.com/nemo/megatron-bridge/nightly/models/nemotron-3-omni.html) describes multimodal inputs. The [hosted API reference](https://build.nvidia.com/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning/apireference) describes chat completions and streaming. Vanta uses text and still images with Nemotron 3 Nano Omni. It does not rely on live video ingestion, native function calls or duplex audio. Test the exact endpoint with authorized fixtures before enabling other input types.
+
+[OpenRouter limits](https://openrouter.ai/docs/api_reference/limits) depend on account and route. A rate limit or bucket name alone cannot identify daily exhaustion. Treat unknown counts as unknown. [Realtime WebSockets](https://developers.openai.com/api/docs/guides/voice-websockets?voice-api=realtime) illustrate a separate event transport. Future trials must measure first output, audio alignment, cancellation, reconnect and cost under explicit consent. Text streaming does not demonstrate those capabilities.
+
+[NVIDIA’s model card](https://huggingface.co/nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16) includes self-hosted examples that configure tool parsing. Those server flags provide no guarantee for hosted requests. Before adopting hosted tools, test a harmless read-only schema, streamed argument assembly, malformed input rejection and cancellation without granting the model direct desktop access.

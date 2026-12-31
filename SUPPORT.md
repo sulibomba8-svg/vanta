@@ -46,3 +46,9 @@ Open Settings → About & updates → Check for updates, then Install and restar
 - Move the live HUD by dragging its background. Use the menu bar to show or hide it. Replay requires retained events and an idle task. Stop session clears the record.
 - Choose Quick, Natural or Deliberate in Voice. If background noise prevents a reliable pause, use click-to-talk.
 - Use Model Hub to pin a screen model. A question mark means the catalog or session has not supplied that information. A response from a synthetic image test does not establish remote audio or video streaming support.
+
+## Control targeting
+
+Enable the eye, Vision → Use native app context and change detection, and macOS Accessibility. Focus a window, then ask “list controls”. The inventory is limited. If a reference expires, check the result of the last step, dismiss unexpected dialogs yourself, focus the intended window and ask again. Avoid repeating an action that may already have succeeded. A missing label or custom-drawn control may require manual interaction.
+
+In Voice, choose System language or a language supported on-device. If recognition cannot start, try the typed composer. If a provider queues a request, check its status before resubmitting. An HTTP 429 by itself does not establish a daily limit.

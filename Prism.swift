@@ -54,7 +54,8 @@ final class PassivePanel:NSPanel {
            prefs.bool(forKey:"prismFocus"), !e.phase.closed, e.phase != .executed,
            let top = Self.convert(rect.origin,bounds:CGDisplayBounds(id),screen:screen.frame) {
             let scale = screen.frame.width/CGDisplayBounds(id).width
-            let outline = CGRect(x:top.x,y:top.y-rect.height*scale,width:rect.width*scale,height:rect.height*scale)
+            let vertical = screen.frame.height/CGDisplayBounds(id).height
+            let outline = CGRect(x:top.x,y:top.y-rect.height*vertical,width:rect.width*scale,height:rect.height*vertical)
             let p = Self.surface(outline.insetBy(dx:-3,dy:-3))
             p.contentView?.layer?.borderColor = accent.withAlphaComponent(0.85).cgColor
             p.contentView?.layer?.borderWidth = 1.5; p.contentView?.layer?.cornerRadius = 7
@@ -71,7 +72,7 @@ final class PassivePanel:NSPanel {
         dismissal?.cancel(); focus?.orderOut(nil); focus = nil
         let p = panel ?? Self.surface(area)
         panel = p; last = tip
-        p.setFrame(area,display:false)
+        if p.frame != area { p.setFrame(area,display:false) }
         guard let layer = p.contentView?.layer else { clear(); return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -81,8 +82,9 @@ final class PassivePanel:NSPanel {
         layer.addSublayer(sprite)
         let tint = replay ? NSColor.systemPurple : e.phase == .verified ? .systemGreen : e.phase == .failed ? .systemRed : e.phase == .unverified ? .systemOrange : accent
         let size = [1.0,0.76,1.28][max(0,min(2,prefs.integer(forKey:"prismSize")))]
-        let sx:CGFloat = (NSScreen.screens.first(where:{$0.frame.contains(tip)})?.frame.maxX ?? .infinity)-tip.x < 40 ? -1 : 1
-        let sy:CGFloat = tip.y-(NSScreen.screens.first(where:{$0.frame.contains(tip)})?.frame.minY ?? -.infinity) < 40 ? -1 : 1
+        let display = NSScreen.screens.first { $0.frame.contains(tip) }?.frame
+        let sx:CGFloat = (display?.maxX ?? .infinity)-tip.x < 40 ? -1 : 1
+        let sy:CGFloat = tip.y-(display?.minY ?? -.infinity) < 40 ? -1 : 1
         sprite.setAffineTransform(CGAffineTransform(scaleX:sx*size,y:sy*size))
         let a = CGPoint.zero, b = CGPoint(x:27,y:-10), c = CGPoint(x:15,y:-15), d = CGPoint(x:10,y:-30), h = CGPoint(x:9,y:-10)
         let rim = facet(Self.polygon([a,b,c,d]),.black.withAlphaComponent(0.84),sprite)
@@ -98,6 +100,23 @@ final class PassivePanel:NSPanel {
         }
         let core = facet(Self.polygon([h,CGPoint(x:17,y:-11),CGPoint(x:11,y:-18)]),.white,sprite)
         let fast = prefs.bool(forKey:"prismFast")
+        // Shape, not just hue, distinguishes verified, uncertain and failed effects.
+        if e.phase.closed {
+            let symbol = CAShapeLayer(), path = CGMutablePath()
+            let x:CGFloat = sx < 0 ? -32 : 32, y:CGFloat = sy < 0 ? 28 : -28
+            let center = CGPoint(x:sprite.position.x+x,y:sprite.position.y+y)
+            func pt(_ a:CGFloat,_ b:CGFloat) -> CGPoint { CGPoint(x:center.x+a,y:center.y+b) }
+            if e.phase == .verified { path.addLines(between:[pt(-5,0),pt(-1,-4),pt(6,4)]) }
+            else if e.phase == .failed {
+                path.addLines(between:[pt(-4,-4),pt(4,4)]); path.move(to:pt(-4,4)); path.addLine(to:pt(4,-4))
+            } else { path.addLines(between:[pt(-4,0),pt(4,0)]) }
+            let disc = CAShapeLayer()
+            disc.path = CGPath(ellipseIn:CGRect(x:center.x-9,y:center.y-9,width:18,height:18),transform:nil)
+            disc.fillColor = NSColor.black.withAlphaComponent(0.9).cgColor
+            symbol.path = path; symbol.strokeColor = tint.cgColor
+            symbol.fillColor = nil; symbol.lineCap = .round; symbol.lineWidth = 2.25
+            disc.addSublayer(symbol); layer.addSublayer(disc)
+        }
         if !still {
             if start != tip {
                 let move = CABasicAnimation(keyPath:"position")
@@ -160,12 +179,17 @@ final class PassivePanel:NSPanel {
             b.target = i == 2 ? self : target
             b.action = [takeover,stop,#selector(collapse),hide][i]
             b.frame = NSRect(x:[160,223,270,299][i],y:99,width:[62,46,28,28][i],height:22)
+            if i >= 2 { b.setAccessibilityLabel(i == 2 ? "Collapse live HUD" : "Hide live HUD") }
             b.contentTintColor = i == 1 ? .systemRed : .white; view.addSubview(b)
         }
         window.center()
     }
     @objc private func collapse() {
         compact.toggle()
+        if let fold = window.contentView?.subviews.compactMap({ $0 as? NSButton }).first(where:{ $0.action == #selector(collapse) }) {
+            fold.title = compact ? "+" : "−"
+            fold.setAccessibilityLabel(compact ? "Expand live HUD" : "Collapse live HUD")
+        }
         var rect = window.frame
         rect.origin.y = rect.maxY - (compact ? 42 : 130)
         rect.size.height = compact ? 42 : 130
@@ -174,9 +198,12 @@ final class PassivePanel:NSPanel {
         window.setFrame(rect,display:true)
     }
     func update(_ state:String, task:String, action:String, source:String, paused:Bool, tint:NSColor) {
-        title.stringValue = state; title.textColor = tint
+        if title.stringValue != state { title.stringValue = state }
+        title.textColor = tint
         pause.title = paused ? "Resume" : "Pause"
-        info.stringValue = task; detail.stringValue = action; signal.stringValue = source
+        for (field,text) in [(info,task),(detail,action),(signal,source)] where field.stringValue != text {
+            field.stringValue = text
+        }
         if !window.isVisible {
             if let r = NSScreen.main?.visibleFrame { window.setFrameTopLeftPoint(CGPoint(x:r.maxX-354,y:r.maxY-64)) }
             window.orderFrontRegardless()

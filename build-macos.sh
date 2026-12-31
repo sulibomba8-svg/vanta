@@ -36,7 +36,7 @@ if ! iconutil -c icns "$iconset" -o "$icon"; then
 fi
 test -s "$icon"
 cp Info.plist "$bundle/Contents/Info.plist"
-swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache-$arch" -swift-version 5 -target "$arch-apple-macos14.0" -O ActionEngine.swift Prism.swift ModelHub.swift SessionInterfaces.swift ScreenState.swift VisualUnderstanding.swift AccessibilityEngine.swift ScreenEngine.swift Observation.swift AgentSession.swift Vanta.swift VantaUpdater.swift -o "$bundle/Contents/MacOS/Vanta"
+swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/vanta-swift-cache-$arch" -swift-version 5 -target "$arch-apple-macos14.0" -O Grounding.swift ActionEngine.swift Prism.swift ModelHub.swift SessionInterfaces.swift ScreenState.swift VisualUnderstanding.swift AccessibilityEngine.swift ScreenEngine.swift Observation.swift AgentSession.swift Vanta.swift VantaUpdater.swift -o "$bundle/Contents/MacOS/Vanta"
 signing_identity="${VANTA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$signing_identity" "$bundle"
 codesign --verify --strict "$bundle"
