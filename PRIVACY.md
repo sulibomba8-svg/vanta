@@ -55,3 +55,9 @@ With the eye, native context and OS access enabled, local discovery can read win
 ### 2.6 Model Hub
 
 Cloud keys remain scoped to the selected HTTPS base and stored in Keychain. The only plaintext HTTP exception is the fixed 127.0.0.1:11434 Ollama server. Vanta omits authentication there. Use only a trusted local installation. Check its own processing and forwarding rules. Model discovery and optional OpenRouter quota checks contact the provider. Saving fallback authorizes another eligible model at the same provider to receive the request on eligible service failures. Requests may contain approved screen context. Model health and usage counters live in process memory. Audio metering keeps no raw samples. Performance diagnostics include relative timing, without a recording.
+
+### Prism and live HUD
+
+The HUD is opt-in. It can display your instruction, app activity, chosen model and microphone or screen state to anyone looking at your display. Close it before sharing sensitive material. The cursor layer is visual only. The system pointer and physical keyboard remain available. The takeover monitor checks input type, movement and Vanta's own event marker. It does not collect characters or key codes.
+
+In Settings → General → Cursor, Focus & history, choose 48 transitions, 12 or none. This applies to the new in-memory action timeline only. It may include coordinates, process and display numbers, time, step, action kind and verification state. It stores no screenshots, audio, field contents or typed arguments. Active state, regular activity messages and saved conversation preferences are separate. Use Stop session to clear transient action state. Playback displays history without executing it.

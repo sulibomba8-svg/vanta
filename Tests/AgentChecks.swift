@@ -14,6 +14,7 @@ extension Vanta {
             throw VantaError(message:"Timed out waiting for test transition")
         }
         try await ScreenChecks.run(check)
+        try PrismChecks.run(check)
         let rate = TokenTariff(["pricing":["prompt":"0.000001","completion":"0.000002"]])
         try check(rate?.example.contains("0.00200") == true && TokenTariff([:]) == nil,"pricing only from numeric provider metadata")
         let simulated = Vanta()
@@ -189,11 +190,27 @@ extension Vanta {
         try check(reply.string == "fresh answer" && !received.contains("stale") && received.contains("replacement"),"redirect discards late results")
         submit("proposal",spoken:false)
         try await settle { pending != nil }
+        try check(events.current?.phase == .planned && events.current?.point == nil,"pending app launch is planned without a cursor location")
         let oldToken = generation
         submit("another task",spoken:false)
         try check(pending == nil && generation != oldToken && requiresReview,"replacing pending action invalidates approval")
+        try check(events.current?.phase == .interrupted && events.current?.trace == oldToken,"replacement interrupts the planned action trace")
         approve()
         try await settle { !busy }
+        let beforeReplay = received
+        hudEnabled = true
+        replayHistory()
+        try await settle { replayLine != nil }
+        try check(hud?.window.isVisible == true && replayLine?.contains("planned") == true,"real HUD displays read-only replay")
+        let controls = hud?.window.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
+        let collapse = controls.first { $0.title == "−" }
+        collapse?.performClick(nil)
+        try check(hud?.window.frame.height == 42,"HUD collapses without closing")
+        collapse?.performClick(nil)
+        try check(hud?.window.frame.height == 130 && received == beforeReplay && pending == nil,"HUD restore and replay issue no request")
+        closeHUDForShutdown()
+        replayLine = nil
+        try check(hud?.window.isVisible == false && replayTask?.isCancelled == true,"HUD cleanup cancels replay")
         submit("proposal",spoken:false)
         try await settle { pending != nil }
         togglePause()

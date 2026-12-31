@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7 — Prism
+
+Passive Prism pointer, optional Focus outline, live HUD and read-only event replay. Keyboard takeover, safer speech timing, idle-image reuse, pinned screen models and provider diagnostics. [Release notes](RELEASE-2.7.md) · [Engineering](ARCHITECTURE-2.7.md) · [Tests](TESTING-2.7.md).
+
 ## 2.6 — Model Hub and reliability
 
 Ten provider profiles, searchable vision models, OpenRouter quota diagnostics, NVIDIA request fixes, optional fallback and session metrics. Live capture responds to power and thermal pressure. Voice input can prepare app lookups and mouse takeover starts earlier during trusted screen planning. [Engineering report](ARCHITECTURE-2.6.md) · [Validation](TESTING-2.6.md).

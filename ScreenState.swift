@@ -53,8 +53,7 @@ enum ElementResolver {
         return .missing
     }
     static func point(_ action:Action,bounds:CGRect,nodes:[ControlRecord]) -> Match {
-        guard let x = action.x, let y = action.y else { return .missing }
-        let p = CGPoint(x:bounds.minX+(bounds.width-1)*x/1000,y:bounds.minY+(bounds.height-1)*y/1000)
+        guard let p = ActionEngine.point(action,bounds:bounds) else { return .missing }
         let hits = nodes.filter { $0.isControl && $0.bounds?.contains(p) == true }
         if hits.count > 1 { return .ambiguous(hits.map(\.path)) }
         return hits.first.map(Match.native) ?? .missing

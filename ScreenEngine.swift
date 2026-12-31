@@ -129,7 +129,7 @@ struct LatestFrame<Value> {
     private(set) var received = 0
     private(set) var replaced = 0
     mutating func offer(_ value: Value, at time: UInt64) {
-        guard time >= stamp else { return }
+        guard time > stamp else { return }
         received += 1
         if latest != nil { replaced += 1 }
         latest = value; stamp = time
@@ -182,6 +182,8 @@ private final class LiveScreenSession: NSObject, SCStreamOutput, SCStreamDelegat
     private var stream: SCStream?
     private var frames = LatestFrame<CVPixelBuffer>()
     private var idleStamp: UInt64 = 0
+    private var deliveredImage:CGImage?
+    private var lastSample:UInt64 = 0
     private var started = false, starting = false, closed = false, stopping = false
     private var failure: Error?
     private var pending: (UUID, UInt64, CheckedContinuation<CGImage,Error>)?
@@ -259,18 +261,24 @@ private final class LiveScreenSession: NSObject, SCStreamOutput, SCStreamDelegat
     }
     private func deliver() {
         guard let waiter = pending, let pixels = frames.fresh(after:waiter.1,confirmedIdleAt:idleStamp) else { return }
+        // Only the OS idle attachment can extend freshness for the exact same buffer.
+        if let cached = deliveredImage {
+            metricsLock.lock(); metric.delivered += 1; metricsLock.unlock()
+            finishPending(.success(cached)); return
+        }
         let image = CIImage(cvPixelBuffer:pixels)
         guard let result = Self.context.createCGImage(image,from:image.extent), result.width > 8, result.height > 8 else {
             finishPending(.failure(ScreenStreamError.stopped)); return
         }
         metricsLock.lock(); metric.delivered += 1; metricsLock.unlock()
+        deliveredImage = result
         finishPending(.success(result))
     }
 
     private func close(_ error:Error) {
         closed = true; failure = error
         metricsLock.lock(); healthy = false; metricsLock.unlock()
-        frames.clear(); idleStamp = 0; lastProbe = nil
+        frames.clear(); idleStamp = 0; deliveredImage = nil; lastProbe = nil
         finishPending(.failure(error))
     }
 
@@ -315,10 +323,12 @@ private final class LiveScreenSession: NSObject, SCStreamOutput, SCStreamDelegat
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
               let status = attachments.first?[.status] as? NSNumber,
               let time = (attachments.first?[.displayTime] as? NSNumber)?.uint64Value, time > 0 else { return }
+        guard time > lastSample else { return }
+        lastSample = time
         switch SCFrameStatus(rawValue:status.intValue) {
         case .complete, .started:
             guard let pixels = CMSampleBufferGetImageBuffer(sample), CVPixelBufferGetWidth(pixels) > 8, CVPixelBufferGetHeight(pixels) > 8 else { return }
-            frames.offer(pixels,at:time); idleStamp = 0
+            deliveredImage = nil; frames.offer(pixels,at:time); idleStamp = 0
             metricsLock.lock(); metric.received = frames.received; metric.replaced = frames.replaced; metricsLock.unlock()
             probe(pixels)
             deliver()
@@ -326,7 +336,7 @@ private final class LiveScreenSession: NSObject, SCStreamOutput, SCStreamDelegat
             idleStamp = max(idleStamp,time); deliver()
         default:
             // Blank/suspended/stopped are not evidence of an unchanged desktop.
-            frames.clear(); idleStamp = 0
+            frames.clear(); idleStamp = 0; deliveredImage = nil
         }
     }
 

@@ -68,7 +68,8 @@ enum ProviderIssue {
     static func message(_ status:Int, data:Data = Data(), response:HTTPURLResponse? = nil) -> String {
         let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any]
         let error = obj?["error"] as? [String:Any]
-        let code = status == 200 ? (error?["code"] as? Int ?? 0) : status
+        let embedded = (error?["code"] as? Int) ?? (error?["code"] as? String).flatMap(Int.init)
+        let code = status == 200 ? (embedded ?? 0) : status
         let detail = ((error?["message"] as? String) ?? (obj?["detail"] as? String) ?? "").lowercased()
         let prefix = code == 0 ? "Provider · " : "HTTP \(code) · "
         let reason:String
@@ -83,7 +84,7 @@ enum ProviderIssue {
         case 429:
             let retry = response?.value(forHTTPHeaderField:"Retry-After").flatMap(Int.init)
             let wait = retry.map { $0 > 0 && $0 <= 86400 ? " Retry after \($0)s." : "" } ?? ""
-            let daily = ["daily limit exceeded","daily quota exceeded","free-models-per-day","requests per day exceeded"].contains { detail.contains($0) }
+            let daily = !detail.contains("not exceeded") && !detail.contains("no daily") && ["daily limit exceeded","daily quota exceeded","free-models-per-day","requests per day exceeded"].contains { detail.contains($0) }
             reason = (daily ? "Provider reports a daily limit." : "Rate limited. Check model availability and provider limits.") + wait
         case 500...599: reason = "Provider temporarily unavailable."
         default: reason = "Provider rejected the request. Check account and model settings."
@@ -127,10 +128,15 @@ struct PerformanceEngine {
         }
         var summary:String {
             let a = latency.sorted(), f = first.sorted()
-            let ms = a.isEmpty ? "—" : String(format:"%.0f ms",a[a.count/2])
-            let firstMS = f.isEmpty ? "—" : String(format:"%.0f ms",f[f.count/2])
+            func timing(_ list:[Double]) -> String {
+                let n = list.count
+                guard n > 0 else { return "—" }
+                return String(format:"%.0f/%.0f ms",(list[(n-1)/2]+list[n/2])/2,list[Int(ceil(Double(n)*0.95))-1])
+            }
+            let ms = timing(a)
+            let firstMS = timing(f)
             let costs = priced == 0 ? "unreported" : String(format:"$%.5f (%d reports)",cost,priced)
-            return "\(answers)/\(attempts) answered · \(failed) failed · \(cancelled) cancelled\nMedian \(ms) · first text \(firstMS)\nReported tokens \(tokens) · cost \(costs) · remaining requests \(remaining ?? "unknown")"
+            return "\(answers)/\(attempts) answered · \(failed) failed · \(cancelled) cancelled\nMedian/p95 \(ms) · first text \(firstMS)\nReported tokens \(tokens) · cost \(costs) · remaining requests \(remaining ?? "unknown")"
         }
     }
     var stats = [String:Stats]()
@@ -184,4 +190,34 @@ struct TokenTariff {
         input = x; output = y
     }
     var example:String { String(format:"Example: $%.5f for 1k input + 500 output tokens, excluding extras",input*1000+output*500) }
+}
+
+/// Only metadata reported in this catalog response. Absent fields stay unknown.
+struct CatalogEvidence {
+    let input:[String]?, output:[String]?, parameters:[String]?, context:Int?
+    init(_ item:[String:Any]) {
+        let a = item["architecture"] as? [String:Any]
+        input = (a?["input_modalities"] ?? item["input_modalities"]) as? [String]
+        output = (a?["output_modalities"] ?? item["output_modalities"]) as? [String]
+        parameters = item["supported_parameters"] as? [String]
+        context = item["context_length"] as? Int
+    }
+    var summary:String {
+        func flag(_ list:[String]?,_ name:String) -> String {
+            guard let list else { return "?" }
+            return list.contains(name) ? "yes" : "unlisted"
+        }
+        let tokens = context.flatMap { $0 > 0 ? String($0) : nil } ?? "?"
+        return "Catalog · context "+tokens+" · tools "+flag(parameters,"tools")+" · audio in/out "+flag(input,"audio")+"/"+flag(output,"audio")
+    }
+}
+
+enum StreamFrame {
+    static func parse(_ payload:String) throws -> [String:Any] {
+        guard let object = try? JSONSerialization.jsonObject(with:Data(payload.utf8)) as? [String:Any] else {
+            throw VantaError(message:"Malformed stream. Incomplete output discarded.")
+        }
+        if object["error"] != nil { throw VantaError(message:ProviderIssue.message(200,data:Data(payload.utf8))) }
+        return object
+    }
 }

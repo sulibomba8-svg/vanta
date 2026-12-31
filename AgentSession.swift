@@ -214,3 +214,12 @@ struct LiveSessionClock {
         return lowPower ? min(desired,8) : desired
     }
 }
+
+/// Scheduling uses a monotonic clock. A stale partial must not commit over active speech.
+enum AudioEngine {
+    enum Endpoint:Equatable { case wait, commit, repeatPrompt }
+    static func endpoint(partialAge:Double,silence:Double,delay:Double) -> Endpoint {
+        if silence < 0.23 { return partialAge >= delay+2.5 ? .repeatPrompt : .wait }
+        return partialAge >= delay ? .commit : .wait
+    }
+}

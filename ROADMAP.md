@@ -1,38 +1,27 @@
 # Vanta roadmap
 
-## Current release · 2.6
+## Current release · 2.7
 
-[What's new](RELEASE-2.6.md) · [Architecture](ARCHITECTURE-2.6.md) · [Test results](TESTING-2.6.md) · [Capability comparison](SKYDIVE-RESEARCH.md)
+[What's new](RELEASE-2.7.md) · [Architecture](ARCHITECTURE-2.7.md) · [Validation](TESTING-2.7.md) · [Comparison](SKYDIVE-RESEARCH.md)
 
 ### Shipped
 
-- Model Hub with ten connection profiles, searchable vision models, connection tests, optional fallback and a session request cap.
-- More specific OpenRouter limit messages, a quota check and revised NVIDIA requests.
-- Local usage and timing diagnostics, power-aware screen sampling, fewer queued microphone meter updates and earlier mouse takeover.
-- Public release highlights and download links for both Mac architectures.
+- Prism and Focus for pointer targets, adjustable motion and accent, a movable HUD, typed action events and read-only session replay.
+- Generation checks, keyboard takeover, immediate partial-speech suspension, complete input batches and separate dispatch and verification states.
+- Screen model pinning, provider-reported capabilities, malformed stream rejection, response percentiles and session diagnostics.
+- Local idle-frame reuse and a stale transcript guard. Original screenshot recovery remains available.
 
-### Partial
+### Partial and awaiting device checks
 
-- **Live Mode** keeps a local display session. Speech is turn-based. Continuous remote audiovisual sessions need a transport, explicit consent and reconnect handling.
-- **Autopilot** supports bounded, supervised work. Pause and takeover exist. Persistent jobs and recovery across launches remain open.
-- **Performance Intelligence** uses recent measurements for optional routing. Median simulated replacement improved 6%. Startup and layout slowed by 0.6% and 4%. All three p95 measurements increased.
-- **Architecture** separates provider and session logic. Settings and much of the orchestration still share the app controller.
+- Prism has a passive overlay fixture. Verify actual click alignment on mixed-scale displays, full-screen apps and rapid monitor changes. No drag, right-click or speculative typing animations.
+- Live Mode uses local frames and on-device speech. Evaluate explicit-consent WebRTC and WebSocket sessions, translation, echo cancellation and recovery on real networks. Keep audio and frame ownership bounded.
+- Check physical takeover, switch and text verification, screen access across updates, and sustained power and memory on both processor families. Verify provider responses with authorized accounts.
+- Session history is volatile. Replaying real input requires fresh evidence and a separate confirmation policy. Keep destructive replay disabled.
+- Median time changes against 2.6 were startup +0.6%, layout -0.7%, replacement -3.3%. Positive values mean slower results. Review cold launch, layout and replacement outliers with every release. See the linked validation report for paired medians, p95 and peak memory.
 
-### Needs verification
+## Planned · 2.8 — Advanced computer intelligence
 
-- Test all ten profiles with authorized accounts or local servers, especially NVIDIA connection failures and OpenRouter quota exhaustion. Simulated responses passed.
-- Check screen permission recovery after restart and update, real microphone interruption, OCR, Accessibility, and Apple Silicon runtime behavior on physical Macs.
-
-## Next · 2.7 — Advanced realtime
-
-- Profile cold starts, Settings layout, memory and slow outliers. Publish paired timings and separate app processing from network and inference time.
-- Reduce duplicate requests, cancel obsolete work promptly and measure first visible text, first action and confirmed feedback.
-- Synchronize speech, translated text and changed screen regions. Prepare safe lookups from partial speech and wait for a committed instruction before acting.
-- Prototype opt-in streaming with explicit sharing indicators, bounded buffers, reconnect and immediate stop.
-- Verify contrast, clipping, animation and focus across themes, display scales and reduced motion.
-
-## Planned · 2.8 — Computer interaction
-
+- Improve structured element identification, spatial grounding, layout tracking and coordinate accuracy.
 - Test target accuracy across displays, zoom levels and moving windows. Verify effects after keyboard, mouse and native actions.
 - Improve planning and contextual memory. Show the target, progress and recovery options without obscuring controls.
 - Strengthen defenses against instructions embedded in screen content. Keep consequential actions subject to review.
@@ -56,6 +45,7 @@
 
 ## Target · 3.2 — Unified desktop assistant
 
+- Refine CursorEngine animation, accessibility and measured event-to-display latency across mixed-scale displays.
 - Validate continuous multimodal sessions, visual guidance and supervised long-running tasks across supported providers.
 - Publish real-device reliability, recovery, action accuracy and end-to-end latency results. Document unsupported combinations.
 

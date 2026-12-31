@@ -130,9 +130,7 @@ extension AccessibilityEngine {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.06)
         var target: AXUIElement?
-        if let x = action.x, let y = action.y {
-            let point = CGPoint(x: bounds.minX + (bounds.width - 1) * x / 1000,
-                                y: bounds.minY + (bounds.height - 1) * y / 1000)
+        if let point = ActionEngine.point(action,bounds:bounds) {
             let system = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(system, 0.06)
             _ = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &target)

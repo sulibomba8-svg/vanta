@@ -37,6 +37,9 @@ struct Action: Codable {
     let amount: Int?
 
     func validate() throws {
+        if !["click","double_click","move"].contains(type), x != nil || y != nil {
+            throw VantaError(message:"Unexpected pointer location on a non-pointer action.")
+        }
         switch type {
         case "click", "double_click", "move":
             if let x, let y, x.isFinite, y.isFinite, (0...1000).contains(x), (0...1000).contains(y) { return }
@@ -516,7 +519,7 @@ final class FlippedSettingsView: NSView {
         for row in rows {
             row.translatesAutoresizingMaskIntoConstraints = true
             addSubview(row)
-            if let field = row as? NSTextField {
+            if let field = row as? NSTextField, !field.isEditable, field.cell?.wraps == true {
                 observations.append(field.observe(\.stringValue,options:[.new]) { [weak self] _,_ in
                     self?.invalidateRows()
                 })
@@ -602,9 +605,14 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var probeTask:Task<Void,Never>?
     private var requestLimit = UserDefaults.standard.integer(forKey:"requestCap26")
     private var restrictPaid = UserDefaults.standard.bool(forKey:"freeOnly26")
+    private var capabilities = [String:CatalogEvidence]()
+    private var observedStreams = Set<String>()
+    private var routingTime = TimingWindow(), transcriptTime = TimingWindow(), scheduleTime = TimingWindow()
+    private var inputOnset:Double?, transcriptAt:Double = 0
     private var tariffs = [String:TokenTariff]()
     private var modelCatalog = [String]()
     private lazy var searchModels = NSSearchField()
+    private lazy var screenModel = NSPopUpButton()
     private lazy var fallbackModel = NSPopUpButton()
     private lazy var sessionCap = NSPopUpButton()
     private lazy var modelHealth = NSTextField(wrappingLabelWithString:"")
@@ -710,6 +718,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
     }
     private func invalidateScreenTopology() {
+        prism?.clear(); hud?.window.orderOut(nil)
         observations.invalidate(); observationStatus = ""
         if busy || pending != nil { cancelWork() }
         if screenChecking { screenGeneration += 1; testCaptureTask?.cancel(); testCaptureTask = nil; screenChecking = false }
@@ -812,6 +821,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             value += String(format:"\nAverage CPU since sample %.1f%%",100*(cpu-prior)/(now-last))
         }
         previousResourceSample = (now,cpu); diagnostics.stringValue = value + "\n" + screenEngine.diagnostics + "\n" + screenPerformance.summary + "\n" + liveClock.alignment + "\nNative reads \(observations.reads) · cache hits \(observations.hits)"
+        diagnostics.stringValue += "\nMedian / p95 · Prism submit " + (prism?.latency.summary ?? "no samples")
+        diagnostics.stringValue += "\nExecution " + executionTime.summary + "\nVerification " + verificationTime.summary
+        diagnostics.stringValue += "\nCancel cleanup " + cancellationTime.summary
+        diagnostics.stringValue += "\nRouting " + routingTime.summary + "\nSpeech onset → partial " + transcriptTime.summary
+        diagnostics.stringValue += "\nSchedule " + scheduleTime.summary
     }
     private lazy var contextLabel = NSTextField(wrappingLabelWithString: "Screen off")
     private var lastActionSignature = ""
@@ -830,13 +844,112 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private var stopShortcutAvailable = false
     private let stopPicker = NSPopUpButton(frame:.zero,pullsDown:false)
     private let stopOptions = ["⌃⌥Esc","⌃⇧Esc","⌥⇧Esc"]
-    private let takeoverToggle = NSButton(checkboxWithTitle:"Pause desktop actions when I use the mouse",target:nil,action:nil)
+    private let takeoverToggle = NSButton(checkboxWithTitle:"Pause actions on mouse or keyboard input",target:nil,action:nil)
     private let guideToggle = NSButton(checkboxWithTitle:"Mark proposed clicks before approval",target:nil,action:nil)
+    private var events = EventEngine()
+    private var prism:CursorEngine?
+    private var hud:LiveHUD?
+    private var focusBounds:CGRect?
+    private var executionTime = TimingWindow(), verificationTime = TimingWindow(), cancellationTime = TimingWindow()
+    private var hudEnabled = UserDefaults.standard.bool(forKey:"prismHUD")
+    private var replayTask:Task<Void,Never>?
+    private var replayLine:String?
+    private func drawHUD() {
+        guard hudEnabled else { hud?.window.orderOut(nil); return }
+        if hud == nil { hud = LiveHUD(target:self,stop:#selector(stopAll),takeover:#selector(togglePause),hide:#selector(closeHUD)) }
+        let context = activeModel.map { ModelHub.profile(ModelHub.base($0.url.absoluteString)).name+" · "+$0.model } ?? "Local"
+        let source = (recording ? "Mic on" : "Mic off")+" · "+(screenOn ? "Eye on" : "Eye off")+" · "+(streamingPreview ? "Streaming" : context)
+        let task = agent.current?.goal ?? agent.paused?.goal
+        let event = events.current
+        let line = event?.trace == generation ? event?.summary : nil
+        hud?.update(replayLine == nil ? status.stringValue : "History · view only",
+                    task:task.map { "Step \(steps) · "+IntentPreview.summary($0) } ?? "VANTA  /  Session",
+                    action:replayLine ?? line ?? agent.events.last ?? "Ready",source:source,
+                    paused:agent.paused != nil,tint:accent)
+    }
+    @objc private func closeHUD() {
+        hudEnabled = false; UserDefaults.standard.set(false,forKey:"prismHUD")
+        replayTask?.cancel(); replayLine = nil; drawHUD()
+    }
+    @objc private func toggleHUD() {
+        if hudEnabled { closeHUD() }
+        else { hudEnabled = true; UserDefaults.standard.set(true,forKey:"prismHUD"); drawHUD() }
+    }
+    @objc private func replayHistory() {
+        guard !busy, pending == nil, agent.paused == nil, let trace = events.history.last?.trace else {
+            showToast("Finish an action first. Replay only shows recorded events."); return
+        }
+        if !hudEnabled { toggleHUD() }
+        replayTask?.cancel()
+        let sequence = events.history.filter { $0.trace == trace }
+        replayTask = Task { [weak self] in
+            for e in sequence {
+                guard !Task.isCancelled else { return }
+                self?.replayLine = e.summary; self?.drawHUD()
+                do { try await Task.sleep(nanoseconds:650_000_000) } catch { return }
+            }
+            self?.replayLine = nil; self?.drawHUD()
+        }
+    }
+    @objc private func prismOptions(_ sender:NSButton) {
+        let menu = NSMenu()
+        let prefs = UserDefaults.standard
+        for (key,names) in [("prismDesign",["Prism · split","Prism · solid","Cursor off"]),("prismSize",["Standard","Small","Large"]),("prismRetention",["48 events","12 events","No action history"])] {
+            for (i,name) in names.enumerated() {
+                let item = menu.addItem(withTitle:name,action:#selector(setPrism(_:)),keyEquivalent:"")
+                item.representedObject = key; item.tag = i; item.target = self
+                item.state = prefs.integer(forKey:key) == i ? .on : .off
+            }
+            menu.addItem(.separator())
+        }
+        for (key,name) in [("prismFocus","Focus · outline matched controls"),("prismStill","Reduce motion"),("prismFast","Faster movement"),("prismNoTrail","Hide trail"),("prismNoGlow","Disable glow")] {
+            let item = menu.addItem(withTitle:name,action:#selector(setPrism(_:)),keyEquivalent:"")
+            item.representedObject = key; item.tag = -1; item.target = self
+            item.state = prefs.bool(forKey:key) ? .on : .off
+        }
+        menu.popUp(positioning:nil,at:NSPoint(x:0,y:sender.bounds.height),in:sender)
+    }
+    @objc private func setPrism(_ item:NSMenuItem) {
+        guard let key = item.representedObject as? String else { return }
+        if item.tag < 0 { UserDefaults.standard.set(item.state != .on,forKey:key) }
+        else { UserDefaults.standard.set(item.tag,forKey:key) }
+        prism?.clear(); setRetention()
+    }
+    private func setRetention() {
+        events.limit = [48,12,0][max(0,min(2,UserDefaults.standard.integer(forKey:"prismRetention")))]
+        if events.limit == 0 { replayTask?.cancel(); replayLine = nil }
+        renderTimeline(force:settingsBuilt); drawHUD()
+    }
+    private func localEvent(_ kind:String,pid:pid_t? = nil) {
+        let stamp = agent.now
+        events.plan(ActionEvent(trace:generation,step:1,kind:kind,display:nil,pid:pid,point:nil,started:stamp,date:Date(),time:stamp))
+        actionEvent(.attempted); actionEvent(.executing)
+    }
+    private func actionEvent(_ phase:ActionPhase) {
+        let now = agent.now
+        let previous = events.current
+        guard events.advance(phase,trace:generation,now:now), let event = events.current else { return }
+        if let previous {
+            if phase == .executed { executionTime.record(now-previous.time) }
+            if previous.phase == .executed { verificationTime.record(now-previous.time) }
+        }
+        paint(event)
+    }
+    private func paint(_ event:ActionEvent) {
+        if event.point != nil && pickerFilter == nil && screenOn && event.phase != .interrupted {
+            if prism == nil { prism = CursorEngine() }
+            prism?.show(event,rect:focusBounds,accent:accent,reduced:shouldReduceMotion)
+        } else { prism?.clear() }
+        drawHUD()
+    }
     private let overlay = GuideOverlay()
     private var inputMonitor:Any?
     private var appMonitor:NSObjectProtocol?
     private var focusEpoch = 0
     private var movement:CGFloat = 0
+    private func closeHUDForShutdown() {
+        replayTask?.cancel(); hudEnabled = false; hud?.window.orderOut(nil); prism?.clear()
+    }
     private func endObservation() {
         observations.invalidate(); observationStatus = ""
         overlay.clear()
@@ -852,7 +965,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             Task { @MainActor in
                 guard let self, token == self.generation, self.appMonitor != nil else { return }
                 self.focusEpoch += 1
-                self.frame = nil; self.lastCaptureOCR = nil; self.overlay.clear()
+                self.frame = nil; self.lastCaptureOCR = nil; self.overlay.clear(); self.prism?.clear()
                 if self.pending != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                     self.takeOver("Application changed")
                 }
@@ -871,16 +984,19 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard takeoverToggle.state == .on, inputMonitor == nil else { return true }
         let token = generation
         movement = 0
-        inputMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.leftMouseDown,.rightMouseDown,.otherMouseDown,.scrollWheel]) { [weak self] event in
+        inputMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.keyDown,.mouseMoved,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.leftMouseDown,.rightMouseDown,.otherMouseDown,.scrollWheel]) { [weak self] event in
             let tag = event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0
             guard tag != InputOrigin.tag else { return }
+            let keyboard = event.type == .keyDown
             let moving = event.type == .mouseMoved
-            let distance = abs(event.deltaX) + abs(event.deltaY)
-            Task { @MainActor in
+            let distance:CGFloat = moving ? abs(event.deltaX) + abs(event.deltaY) : 0
+            // AppKit delivers global monitors on the main thread. Revoke this generation
+            // synchronously, before a queued action continuation can run.
+            MainActor.assumeIsolated {
                 guard let self, self.generation == token, self.inputMonitor != nil else { return }
                 self.movement += distance
                 if InputOrigin.takeover(tag:tag,distance:self.movement,moving:moving) {
-                    self.takeOver("Mouse takeover")
+                    self.takeOver(keyboard ? "Keyboard takeover" : "Mouse takeover")
                 }
             }
         }
@@ -1107,6 +1223,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         prepareRuntimePreferences()
         buildInitialInterface()
         setupMenu()
+        setRetention()
         screenTopologyObserver = NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor in self?.invalidateScreenTopology() }
         }
@@ -1172,6 +1289,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+        closeHUDForShutdown()
         let saved = history
         stopSession(rememberOff: false); captureTask?.cancel()
         if let screenTopologyObserver { NotificationCenter.default.removeObserver(screenTopologyObserver) }
@@ -1251,7 +1369,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         item.button?.setAccessibilityLabel("Vanta")
         let menu = NSMenu()
         for (title, selector) in [("Show Vanta", #selector(showIsland)), ("Compose (⌃⌥V)", #selector(focusComposer)), ("Settings…", #selector(openSettings)),
-                                  ("Trusted Mode", #selector(toggleTrustedMode)), ("Clear conversation", #selector(clearConversation)),
+                                  ("Live HUD", #selector(toggleHUD)), ("Trusted Mode", #selector(toggleTrustedMode)), ("Clear conversation", #selector(clearConversation)),
                                   ("Cancel current task", #selector(cancelCurrentTask)), ("Stop session (⌃⌥Esc)", #selector(stopAll)), ("Quit Vanta", #selector(quit))] {
             let entry = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             entry.target = self
@@ -1691,7 +1809,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.documentView = page
-        page.reflow(width:scroll.contentSize.width)
+        // The visible page reflows on layout and navigation.
         let item = NSTabViewItem(identifier: label)
         item.label = label
         item.view = scroll
@@ -1777,11 +1895,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let models = settingsTab("Models & API", views: [NSTextField(labelWithString: "Model provider"), provider,
                     NSTextField(labelWithString: "API endpoint"), endpoint,
                     searchModels, modelPickerRow, recommendation, modelRanking,
-                    NSTextField(labelWithString:"Fallback after temporary failure · same provider"), fallbackModel,
+                    NSTextField(labelWithString:"Screen requests · pinned model, same provider"), screenModel,
+                    NSTextField(labelWithString:"Text fallback · only before desktop actions"), fallbackModel,
                     NSTextField(labelWithString:"All providers · requests per app session, including retries"), sessionCap,freeOnly,modelHealth,
                     NSTextField(labelWithString: "Response mode"), speedPicker, autoRoute,
                     NSTextField(labelWithString: "API key — stored in Keychain"), secret,
-                    modelControls, settingStatus], fullWidth: [searchModels, fallbackModel, sessionCap, modelHealth, provider, endpoint, modelPickerRow, secret, recommendation, speedPicker, settingStatus])
+                    modelControls, settingStatus], fullWidth: [searchModels, screenModel, fallbackModel, sessionCap, modelHealth, provider, endpoint, modelPickerRow, secret, recommendation, speedPicker, settingStatus])
 
         themePicker.addItems(withTitles: VantaTheme.allCases.map(\.rawValue))
         positionPicker.addItems(withTitles: ["Top center", "Top left", "Top right"])
@@ -1815,7 +1934,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         ocrToggle.target = self; ocrToggle.action = #selector(ocrPreferenceChanged)
         launchAtLoginToggle.state = SMAppService.mainApp.status == .enabled ? .on : .off
         launchAtLoginToggle.target = self; launchAtLoginToggle.action = #selector(loginPreferenceChanged)
-        let general = settingsTab("General", views:[launchAtLoginToggle,takeoverToggle,guideToggle,
+        let general = settingsTab("General", views:[
+            NSTextField(labelWithString:"VANTA PRISM    /    Uses your Appearance accent"),
+            button("Cursor, Focus & history…",action:#selector(prismOptions(_:))),
+            button("Show or hide live HUD",action:#selector(toggleHUD)),
+            button("Replay last action timeline · view only",action:#selector(replayHistory)),
+            launchAtLoginToggle,takeoverToggle,guideToggle,
             NSTextField(labelWithString:"⌃⌥V    Compose a message"), NSTextField(labelWithString:"Emergency stop shortcut"), stopPicker,
             button("Stop session",action:#selector(stopAll))],fullWidth:[])
         let vision = settingsTab("Vision", views:[hybridToggle,liveScreenToggle,liveRatePicker,liveStateLabel,
@@ -1956,7 +2080,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
     private func renderTimeline(force:Bool = false) {
         if force || (settingsBuilt && settings.isVisible) || (settingsBuilt && agent.events.isEmpty) {
-            timeline.stringValue = ([agent.summary] + agent.events.suffix(12)).joined(separator:"\n")
+            let recent = events.history.suffix(6).map { $0.summary }
+            timeline.stringValue = ([agent.summary] + agent.events.suffix(12) + recent).joined(separator:"\n")
         }
         guard expandedBuilt && expanded else { return }
         progressLine.stringValue = agent.paused != nil ? "Paused" : (agent.events.last ?? "Ready")
@@ -1980,6 +2105,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
     @objc private func eraseTimeline() {
         guard !busy, pending == nil, agent.paused == nil else { showToast("Finish the active task first."); return }
+        replayTask?.cancel(); replayLine = nil; events.clear(); prism?.clear(); drawHUD()
         agent = AgentSession(); eventHistory.removeAll(); renderTimeline(); showReply("")
     }
     @objc private func preferencesChanged() {
@@ -1999,7 +2125,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     @objc private func showActivity() {
         guard pending == nil else { return }
         let goals = [agent.current?.goal, agent.paused?.goal].compactMap { $0 }
-        showReply(([agent.summary] + goals + agent.events + eventHistory).joined(separator: "\n"))
+        let rows = events.history.map { $0.date.formatted(date:.omitted,time:.standard)+"  "+$0.summary }
+        showReply(([agent.summary] + goals + agent.events + eventHistory + rows).joined(separator: "\n"))
     }
     @objc private func memoryPreferenceChanged() {
         memoryEnabled = memoryToggle.state == .on
@@ -2220,6 +2347,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func changeStatus(_ text: String) {
+        defer { drawHUD() }
         status.stringValue = trustedMode ? "Auto · " + text : text
         status.toolTip = trustedMode ? "Trusted Mode active · " + text : text
         dot.toolTip = status.toolTip
@@ -2355,6 +2483,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     @objc private func clearConversation() {
         guard !busy, pending == nil else { showToast("Stop the current task first."); return }
+        events.clear(); replayTask?.cancel(); replayLine = nil; drawHUD()
         cancelBackground(); history.removeAll(); persistConversation(); actionGoal = ""; previousAction = ""
         showDetail(""); showReply(""); showToast("Conversation cleared.")
     }
@@ -2476,6 +2605,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func populateHub() {
         searchModels.stringValue = ""
         modelCatalog = currentModelChoices()
+        screenModel.removeAllItems(); screenModel.addItem(withTitle:"Use default routing")
+        screenModel.addItems(withTitles:modelCatalog)
+        if let account = try? KeyStore.account(endpoint.stringValue),
+           let pin = UserDefaults.standard.string(forKey:"screenModel27:"+account), modelCatalog.contains(pin) {
+            screenModel.selectItem(withTitle:pin)
+        }
         fallbackModel.removeAllItems(); fallbackModel.addItem(withTitle:"Off")
         fallbackModel.addItems(withTitles:modelCatalog)
         if let account = try? KeyStore.account(endpoint.stringValue),
@@ -2515,8 +2650,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard settingsBuilt else { return }
         let ep = ModelHub.base(endpoint.stringValue), id = model.stringValue
         let stats = performance.stats[ep+"/chat/completions|"+id] ?? PerformanceEngine.Stats()
+        let evidence = capabilities[ep+"|"+id]?.summary ?? "No catalog metadata"
+        let streamKey = ep+"/chat/completions|"+id
+        let stream = nonStreamingModels.contains(streamKey) ? "buffered" : (observedStreams.contains(streamKey) ? "observed" : "?")
         let price = tariffs[ep+"|"+id].map { "\n"+$0.example } ?? ""
-        modelHealth.stringValue = ModelHub.billing(id,endpoint:ep)+" · Session requests: "+String(performance.count)+"\n"+stats.summary+price
+        modelHealth.stringValue = ModelHub.billing(id,endpoint:ep)+" · Session requests: "+String(performance.count)+"\n"+stats.summary+price+"\n"+evidence+" · SSE "+stream
     }
 
     private func currentModelChoices() -> [String] {
@@ -2526,14 +2664,16 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func orderedModels(_ values: [String], endpoint: String) -> [String] {
         let preferred = VisionModels.preferred(endpoint)
         let latency = measuredModels(endpoint)
+        let router = URL(string:endpoint)?.host == "openrouter.ai"
+        let previews = Set(values.filter { VisionModels.isPreview($0,endpoint:endpoint) })
         return values.sorted { a, b in
-            let ap = VisionModels.isPreview(a, endpoint: endpoint), bp = VisionModels.isPreview(b, endpoint: endpoint)
+            let ap = previews.contains(a), bp = previews.contains(b)
             if ap != bp { return !ap }
             if let x = latency[a], let y = latency[b], x != y { return x < y }
             if (latency[a] != nil) != (latency[b] != nil) { return latency[a] != nil }
             let x = preferred.firstIndex(of: a) ?? Int.max, y = preferred.firstIndex(of: b) ?? Int.max
             if x != y { return x < y }
-            if URL(string: endpoint)?.host == "openrouter.ai" {
+            if router {
                 let af = a.hasSuffix(":free"), bf = b.hasSuffix(":free")
                 if af != bf { return af }
             }
@@ -2552,7 +2692,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let ep = endpoint.stringValue
         let choices = orderedModels(currentModelChoices(), endpoint: ep)
         let measured = measuredModels(ep)
-        let stable = choices.filter { !VisionModels.isPreview($0, endpoint: ep) && performance.reliable(ModelHub.base(ep)+"/chat/completions|"+$0) && ModelHub.permits($0,from:model.stringValue,endpoint:ep) }
+        let prefix = ModelHub.base(ep)+"/chat/completions|"
+        let selected = model.stringValue
+        let free = ModelHub.billing(selected,endpoint:ep).hasPrefix("Free")
+        let stable = choices.filter { !VisionModels.isPreview($0, endpoint: ep) && performance.reliable(prefix+$0) && (!free || ModelHub.permits($0,from:selected,endpoint:ep)) }
         let best = stable.first(where: { measured[$0] != nil }) ?? stable.first(where: { VisionModels.preferred(ep).contains($0) })
             ?? stable.first
         recommendedModel = best
@@ -2628,7 +2771,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                       let entries = object["data"] as? [[String: Any]] else {
                     throw VantaError(message: "This endpoint did not return a compatible vision model list.")
                 }
-                if ModelHub.base(selectedEndpoint) == ModelHub.profiles[1].base {
+                capabilities.removeAll()
+                let base = ModelHub.base(selectedEndpoint)
+                for entry in entries.prefix(2000) {
+                    if let id = entry["id"] as? String { capabilities[base+"|"+id] = CatalogEvidence(entry) }
+                }
+                if base == ModelHub.profiles[1].base {
                     tariffs.removeAll()
                     for entry in entries.prefix(2000) {
                         if let id = entry["id"] as? String, let rate = TokenTariff(entry) {
@@ -2745,6 +2893,13 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             if (try? KeyStore.account(configuredEndpoint)) != (try? KeyStore.account(endpoint.stringValue)) {
                 history.removeAll(); persistConversation(); showReply("")
             }
+            if screenModel.indexOfSelectedItem > 0, let pin = screenModel.titleOfSelectedItem,
+               modelCatalog.contains(pin), ModelHub.permits(pin,from:model.stringValue,endpoint:endpoint.stringValue) {
+                UserDefaults.standard.set(pin,forKey:"screenModel27:"+editingAccount)
+            } else {
+                screenModel.selectItem(at:0)
+                UserDefaults.standard.removeObject(forKey:"screenModel27:"+editingAccount)
+            }
             let backup = fallbackModel.titleOfSelectedItem ?? "Off"
             if backup != "Off" && backup != model.stringValue && modelCatalog.contains(backup) && ModelHub.permits(backup,from:model.stringValue,endpoint:endpoint.stringValue) {
                 UserDefaults.standard.set(backup,forKey:"fallback26:"+editingAccount)
@@ -2771,7 +2926,17 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         } catch { settingStatus.stringValue = error.localizedDescription; return false }
     }
 
-    private func config() throws -> ModelConfig {
+    private func config(forScreen:Bool = false) throws -> ModelConfig {
+        let start = agent.now
+        defer { routingTime.record(agent.now-start) }
+        if forScreen, let account = try? KeyStore.account(configuredEndpoint),
+           let pin = UserDefaults.standard.string(forKey:"screenModel27:"+account) {
+            guard VisionModels.isKnownModel(pin,endpoint:configuredEndpoint),
+                  ModelHub.permits(pin,from:configuredModel,endpoint:configuredEndpoint) else {
+                throw VantaError(message:"Screen model unavailable. Review the selection in Model Hub.")
+            }
+            return try ModelConfig(endpoint:configuredEndpoint,model:pin,key:savedKey)
+        }
         let routing = reasoningMode == 0 && autoRoute.state == .on
         let selected = AgentPolicy.model(configuredModel, measurements:routing ? measuredModels(configuredEndpoint) : [:], mode:reasoningMode, enabled:routing) {
             VisionModels.isKnownModel($0, endpoint:self.configuredEndpoint) && !VisionModels.isPreview($0,endpoint:self.configuredEndpoint) && ModelHub.permits($0,from:self.configuredModel,endpoint:self.configuredEndpoint) && self.performance.reliable(ModelHub.base(self.configuredEndpoint)+"/chat/completions|"+$0)
@@ -2891,8 +3056,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 guard line.utf8.count <= 128_000 else { throw VantaError(message: "Model stream frame too large.") }
                 let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                 if payload == "[DONE]" { complete = true; break }
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
-                if obj["error"] != nil { throw VantaError(message:ProviderIssue.message(200,data:Data(payload.utf8))) }
+                let obj = try StreamFrame.parse(payload)
                 performance.stats[streamKey]?.usage(obj)
                 guard let choices = obj["choices"] as? [[String: Any]], let choice = choices.first else { continue }
                 if let delta = choice["delta"] as? [String: Any], let piece = delta["content"] as? String {
@@ -2912,6 +3076,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             guard complete, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw VantaError(message: "The response stream ended early. Try again.")
             }
+            if observedStreams.count >= 64 { observedStreams.removeAll() }
+            observedStreams.insert(streamKey)
             return answer
         }
         r.httpBody = try await RequestPayload(values:body).encoded()
@@ -2927,6 +3093,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func trackQuota(_ http:HTTPURLResponse?,key:String) {
+        performance.stats[key]?.remaining = nil
         if let raw = http?.value(forHTTPHeaderField:"x-ratelimit-remaining-requests"), let n = Int(raw), n >= 0 {
             performance.stats[key]?.remaining = String(n)
         }
@@ -2935,7 +3102,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         try Task.checkCancellation()
         var next = config
         let base = ModelHub.base(config.url.absoluteString)
-        if onPartial != nil, let account = try? KeyStore.account(base),
+        if onPartial != nil, activeModel == nil || (steps <= 1 && !requestScreenAllowed && !agent.unverified), let account = try? KeyStore.account(base),
            let id = UserDefaults.standard.string(forKey:"fallback26:"+account), id != config.model,
            VisionModels.isKnownModel(id,endpoint:base), ModelHub.permits(id,from:config.model,endpoint:base) {
             next = try ModelConfig(endpoint:base,model:id,key:config.key)
@@ -2947,15 +3114,18 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         guard (200..<300).contains(code) else { throw VantaError(message:ProviderIssue.message(code,data:data,response:response)) }
     }
     private func decodeModelResponse(_ data:Data,key:String) throws -> String {
-        if let root = try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
+        guard data.count <= 2_000_000,
+              let root = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {
+            throw VantaError(message:"Malformed or oversized provider response.")
+        }
+        do {
             if root["error"] != nil { throw VantaError(message:ProviderIssue.message(200,data:data)) }
             performance.stats[key]?.usage(root)
             if let choices = root["choices"] as? [[String:Any]], let reason = choices.first?["finish_reason"] as? String, reason != "stop" {
                 throw VantaError(message:"Incomplete or filtered reply. No action taken.")
             }
         }
-        guard data.count <= 2_000_000, let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = obj["choices"] as? [[String: Any]],
+        guard let choices = root["choices"] as? [[String: Any]],
               let msg = choices.first?["message"] as? [String: Any],
               let text = msg["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw VantaError(message: "The model returned no answer. Try another model or shorter question.")
@@ -3000,7 +3170,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         if !streamingPreview && activeUtterance == nil { changeStatus("Responding…") }
         if !streamingPreview {
             toastGeneration += 1; toastTask?.cancel(); toastTask = nil
-            streamingPreview = true
+            streamingPreview = true; drawHUD()
         }
         let compact = String(text.prefix(430))
         let preview = compact + (text.utf8.count > compact.utf8.count ? "…" : "")
@@ -3642,6 +3812,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
 
     private func beginRequest(_ text: String, spoken: Bool, screenAllowed: Bool, replacement: Bool, restoring: AgentSession.Checkpoint? = nil) {
         stallHint?.cancel()
+        replayTask?.cancel(); replayLine = nil; prism?.clear()
         clock.begin()
         firstEffect = false
         agent.start(text, vision:screenAllowed && screenOn, restoring:restoring)
@@ -3717,8 +3888,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             }
             let display = app.localizedName ?? name
             phase(.executing)
+            localEvent("quit",pid:app.processIdentifier)
             guard app.terminate() else { finishError("Could not request that " + display + " quit."); return }
-            agent.dispatched("quit " + display)
+            agent.dispatched("quit " + display); actionEvent(.executed)
+            if app.isTerminated { actionEvent(.verified); agent.observe("Termination observed",verified:true) }
+            else { actionEvent(.unverified) }
             let answer = "Requested " + display + " to quit. Save or confirm in the app if prompted."
             history += [["role":"user","content":text],["role":"assistant","content":answer]]
             if history.count > 20 { history.removeFirst(history.count - 20) }
@@ -3745,10 +3919,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                         agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
                     }
                     changeStatus("Opening…")
-                    phase(.executing); agent.dispatched("open " + name)
+                    phase(.executing); localEvent("open_app")
                     let opened = try await AppLauncher.launch(appURL)
                     guard token == generation else { return }
+                    agent.dispatched("open app"); actionEvent(.executed)
                     try await awaitFocus(token:token) { NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == appURL.standardizedFileURL }
+                    actionEvent(.verified)
                     noteEffect("app focus"); agent.observe("Focused " + opened, verified:true)
                     history += [["role":"user","content":text],["role":"assistant","content":"Opened " + opened + "."]]
                     if history.count > 20 { history.removeFirst(history.count - 20) }
@@ -3764,8 +3940,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func startModel(_ token:Int) {
         guard generation == token else { return }
         let cfg: ModelConfig
-        do { cfg = try config() } catch {
-            finishError("Add your provider API key in Settings.")
+        do { cfg = try config(forScreen:requestScreenAllowed) } catch {
+            finishError(error.localizedDescription)
             openSettings()
             return
         }
@@ -3777,7 +3953,9 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         busy = true
         refreshControls()
         changeStatus(steps == 0 ? "Thinking…" : "Planning…")
+        let queuedAt = agent.now
         work = Task {
+            scheduleTime.record(agent.now-queuedAt)
             do {
                 try Task.checkCancellation()
                 guard token == generation else { return }
@@ -3912,7 +4090,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 }
                 recordActivity("Proposed: " + action.type)
                 if action.type != "open_app", let captured {
-                    _ = try resolvedControl(action,captured:captured,metadata:captured.accessibility)
+                    focusBounds = try resolvedControl(action,captured:captured,metadata:captured.accessibility)?.bounds
                     let signature = await targetSignature(action,frame:captured)
                     guard token == generation, !Task.isCancelled, screenOn, currentTarget() == captured.target else { throw ScreenCaptureIssue.targetChanged }
                     plannedAXSignature = signature
@@ -3920,6 +4098,11 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 if action.type != "open_app", plannedAXSignature == nil {
                     finishError("Could not identify the accessibility target. Enable Accessibility and refocus the intended app."); return
                 }
+                let stamp = agent.now
+                let event = ActionEvent(trace:token,step:steps,kind:action.type,display:captured?.displayID,pid:captured?.targetPID,
+                                        point:captured.flatMap { ActionEngine.point(action,bounds:$0.bounds) },started:stamp,date:Date(),time:stamp)
+                events.plan(event)
+                if guideToggle.state == .on || (trustedMode && !requiresReview) { paint(event) }
                 if trustedMode && !requiresReview && plannedAXSignature?.hasSuffix("|modal") != true {
                     guard trustedCanExecute(action, captured: captured) else {
                         finishError("Trusted Mode stopped: this action is sensitive or could not be verified as routine. Turn off Trusted Mode to review a supported action manually.")
@@ -3929,7 +4112,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 } else {
                     if let inputMonitor { NSEvent.removeMonitor(inputMonitor); self.inputMonitor = nil }
                     phase(.review); pending = (action, captured); busy = false
-                    if guideToggle.state == .on, let captured, captured.target == currentTarget() {
+                    if guideToggle.state == .on, (pickerFilter != nil || UserDefaults.standard.integer(forKey:"prismDesign") == 2), let captured, captured.target == currentTarget() {
                         overlay.show(action,display:captured.displayID,step:steps,tint:accent,motion:!shouldReduceMotion)
                     }
                     previousAction = decision.status
@@ -3968,6 +4151,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         pending = nil; busy = true
         overlay.clear()
         if !watchMouse() { takeOver("Mouse monitoring unavailable"); return }
+        actionEvent(.attempted)
         recordActivity("Attempting: " + action.type)
         acceptingVoiceDuringPlan = true; resumeListening()
         let token = generation
@@ -3999,10 +4183,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     if recording && (!lastPartial.isEmpty || audioActive) {
                         agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
                     }
-                    phase(.executing); agent.dispatched("open app")
+                    phase(.executing); actionEvent(.executing)
                     let name = try await AppLauncher.launch(url)
                     guard token == generation else { return }
+                    agent.dispatched("open app"); actionEvent(.executed)
                     try await awaitFocus(token:token) { NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL == url.standardizedFileURL }
+                    actionEvent(.verified)
                     previousAction = "Focused " + name
                     noteEffect("app focus"); agent.observe(previousAction,verified:true)
                     if !screenOn || !requestScreenAllowed { deliver(previousAction + "."); return }
@@ -4042,9 +4228,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                         agent.suspend(step:steps); cancelWork(preservePause:true,keepVoice:true); stage("Paused for speech"); return
                     }
                     phase(.executing)
+                    actionEvent(.executing)
                     try await execute(action, bounds: captured.bounds, token:token)
                     guard token == generation else { return }
-                    agent.dispatched(action.type)
+                    agent.dispatched(action.type); actionEvent(.executed)
                     agent.log("Dispatch completed · awaiting evidence")
                     previousAction = "Action dispatched: " + action.type + " (effect not yet verified)"
                     lastActionSignature = action.description
@@ -4053,7 +4240,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 if action.type != "open_app", let captured, screenOn {
                     stage("Step \(steps) · Verifying")
                     var changed = false, confirmed = false
-                    let checks = [55,195,470]
+                    let checks = [35,175,510]
                     for delay in checks {
                         try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
                         guard token == generation, screenOn else { return }
@@ -4096,6 +4283,8 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     previousAction = changed ? "Visible change detected. Outcome unverified." : "No visible effect after three checks. Do not repeat input."
                     if confirmed { previousAction = "Verified " + action.type + " against native state."; lastUnchanged = false }
                     agent.observe(previousAction,verified:confirmed)
+                    let missingProof = !confirmed && (toggle != nil || expectedText != nil)
+                    actionEvent(confirmed ? .verified : (missingProof ? .failed : .unverified))
                     if toggle != nil && !confirmed { throw VantaError(message:"Could not verify the switch state. Check it before trying again.") }
                     if expectedText != nil && !confirmed {
                         throw VantaError(message:"Text change could not be confirmed. Check the field before trying again.")
@@ -4158,8 +4347,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let app = AXUIElementCreateApplication(front.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.35)
         var target: AXUIElement?
-        if let x = action.x, let y = action.y {
-            let point = CGPoint(x: bounds.minX + (bounds.width - 1) * x / 1000, y: bounds.minY + (bounds.height - 1) * y / 1000)
+        if let point = ActionEngine.point(action,bounds:bounds) {
             let system = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(system, 0.35)
             _ = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &target)
@@ -4189,22 +4377,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         }
         switch action.type {
         case "click", "double_click", "move":
-            guard let x = action.x, let y = action.y else { return }
-            let point = CGPoint(x: bounds.minX + (bounds.width - 1) * x / 1000,
-                                y: bounds.minY + (bounds.height - 1) * y / 1000)
-            InputOrigin.post(CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left))
-            if action.type != "move" {
-                for i in 1...(action.type == "double_click" ? 2 : 1) {
-                    for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
-                        let event = CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)
-                        event?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-                        InputOrigin.post(event)
-                    }
-                }
-            }
+            try ActionEngine.mouse(action,bounds:bounds,source:source)
         case "type":
             for (index, character) in (action.text ?? "").enumerated() {
-                if index % 4 == 0 {
+                if index % 2 == 0 {
                     await Task.yield()
                     try Task.checkCancellation()
                     guard token == generation, screenOn, NSWorkspace.shared.frontmostApplication?.processIdentifier == front.processIdentifier,
@@ -4213,11 +4389,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                     }
                 }
                 let units = Array(String(character).utf16)
-                for down in [true, false] {
+                let pair = [true,false].map { down -> CGEvent? in
                     let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
                     event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    InputOrigin.post(event)
+                    return event
                 }
+                try ActionEngine.post(pair)
             }
         case "scroll":
             guard let point = CGEvent(source: nil)?.location, bounds.contains(point) else {
@@ -4231,17 +4408,18 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                   let hover, AXUIElementGetPid(hover, &hoverPID) == .success, hoverPID == front.processIdentifier else {
                 throw VantaError(message: "Cursor is not over the intended app; scrolling stopped.")
             }
-            InputOrigin.post(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
-                    wheel1: Int32(action.amount ?? 0) * (action.direction == "up" ? 1 : -1), wheel2: 0, wheel3: 0))
+            try ActionEngine.post([CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                    wheel1: Int32(action.amount ?? 0) * (action.direction == "up" ? 1 : -1), wheel2: 0, wheel3: 0)])
         case "key":
             let keys: [String: CGKeyCode] = ["ENTER":36,"TAB":48,"ESC":53,"BACKSPACE":51,"SPACE":49,
                 "UP":126,"DOWN":125,"LEFT":123,"RIGHT":124,"META+A":0,"META+C":8,"META+V":9]
             guard let key = action.key?.uppercased(), let code = keys[key] else { return }
-            for down in [true, false] {
+            let pair = [true,false].map { down -> CGEvent? in
                 let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
                 if key.hasPrefix("META+") { event?.flags = .maskCommand }
-                InputOrigin.post(event)
+                return event
             }
+            try ActionEngine.post(pair)
         default: break
         }
     }
@@ -4275,6 +4453,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func finishError(_ message: String) {
+        actionEvent(.failed)
         endObservation()
         if spokenLead != nil { stopVoiceOutput() }
         frame = nil; lastCaptureOCR = nil
@@ -4300,6 +4479,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         resumeListening()
     }
     private func cancelWork(preservePause:Bool = false, keepVoice:Bool = false, keepToast:Bool = false) {
+        let cancelledAt = agent.now
+        defer { cancellationTime.record(agent.now-cancelledAt) }
+        replayTask?.cancel(); replayLine = nil
+        actionEvent(.interrupted); prism?.clear(); focusBounds = nil
         endObservation()
         stallHint?.cancel(); activeModel = nil
         if agent.current != nil || agent.paused != nil { phase(preservePause ? .paused : .cancelled) }
@@ -4318,6 +4501,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         pending = nil; busy = false
         frame = nil; lastCaptureOCR = nil
         if !preservePause { actionGoal = ""; previousAction = ""; lastActionSignature = ""; plannedAXSignature = nil }
+        drawHUD()
         if !keepToast { refreshControls() }
     }
 
@@ -4333,7 +4517,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         hideToast(immediate: true)
         setExpanded(false)
         history.removeAll(); persistConversation()
-        lastVoiceCommit = nil; clock = TaskClock(); actionGoal = ""; previousAction = ""; agent = AgentSession(); eventHistory.removeAll(); renderTimeline()
+        events.clear(); lastVoiceCommit = nil; clock = TaskClock(); actionGoal = ""; previousAction = ""; agent = AgentSession(); eventHistory.removeAll(); renderTimeline()
         voiceOn = false
         stopRecording()
         disableScreen()
@@ -4446,7 +4630,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         request.contextualStrings = ["Vanta","pause task","resume task"] + NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).prefix(40)
         voiceStarted = Date(); recognizedAt = .distantPast
         speechRequest = request
-        lastPartial = ""
+        lastPartial = ""; inputOnset = nil; transcriptAt = 0
         let node = audio.inputNode
         if interrupting {
             // Voice processing plus transcript-based echo suppression. If native
@@ -4486,7 +4670,10 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 self.lastAudioTime = now
                 let level = self.gate.sample(rms,at:now)
                 let active = now - (self.gate.lastSpeech ?? -10) < 0.22
-                if active { self.liveClock.speech = now }
+                if active {
+                    if self.inputOnset == nil { self.inputOnset = now }
+                    self.liveClock.speech = self.gate.lastSpeech
+                }
                 if self.audioActive != active {
                     self.audioActive = active
                     self.mic.toolTip = active ? "Speech detected" : "Listening"
@@ -4540,17 +4727,16 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                                 if self.lastPartial.isEmpty {
                                     self.recordActivity("Local · first transcript " + String(format:"%.2fs after mic start",Date().timeIntervalSince(self.voiceStarted)))
                                 }
+                                self.transcriptAt = self.agent.now
+                                if self.lastPartial.isEmpty, let onset = self.inputOnset { self.transcriptTime.record(self.transcriptAt-onset) }
                                 self.recognizedAt = Date()
                                 self.lastPartial = text
                                 self.prepareLocalIntent(text)
                                 if (self.busy || self.pending != nil) && !self.pushToTalk {
-                                    let intent = Steering.parse(text)
-                                    // Suspend immediately but keep the rest of "stop and …".
-                                    if intent == .stop || intent == .pause || text.lowercased().hasPrefix("actually") || { if case .redirect = intent { return true }; return false }() {
-                                        self.agent.suspend(step:self.steps)
-                                        self.cancelWork(preservePause:true, keepVoice:true)
-                                        self.stage("Paused · listening for correction")
-                                    }
+                                    // A partial can pause conflicting work, never authorize input.
+                                    self.agent.suspend(step:self.steps)
+                                    self.cancelWork(preservePause:true,keepVoice:true)
+                                    self.stage("Paused · listening for correction")
                                 }
                                 self.showDetail("Listening: " + text)
                                 if !self.pushToTalk { self.scheduleSilence(token) }
@@ -4584,14 +4770,19 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         silenceTask = Task {
             let delay = gate.delay(lastPartial,profile:voicePause.indexOfSelectedItem)
             try? await Task.sleep(nanoseconds:UInt64(delay*1e9))
-            // Give the recognizer time to catch up when speech outlasts a partial.
-            while !Task.isCancelled, token == voiceGeneration, recording,
-                  let latest = gate.lastSpeech, agent.now-latest < 0.23,
-                  Date().timeIntervalSince(recognizedAt) < delay+2.5 {
-                try? await Task.sleep(nanoseconds:70_000_000)
+            while !Task.isCancelled, token == voiceGeneration, recording, !lastPartial.isEmpty {
+                let now = agent.now
+                let silence = now-(gate.lastSpeech ?? -10)
+                switch AudioEngine.endpoint(partialAge:now-transcriptAt,silence:silence,delay:delay) {
+                case .commit: commitVoice(token); return
+                case .repeatPrompt:
+                    showToast("Still hearing sound · repeat the instruction")
+                    restartRecognition(); return
+                case .wait:
+                    let wait = max(0.015,min(0.23,0.23-silence))
+                    try? await Task.sleep(nanoseconds:UInt64(wait*1e9))
+                }
             }
-            guard !Task.isCancelled, recording, token == voiceGeneration, !lastPartial.isEmpty else { return }
-            commitVoice(token)
         }
     }
 
