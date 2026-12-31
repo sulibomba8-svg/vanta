@@ -2,46 +2,57 @@
 
 # Vanta
 
-Vanta is a native macOS AI computer-use assistant powered by your own model API key. Its incremental architecture is designed for real-time screen observation and responsive, verified desktop interaction. It floats in a compact customizable island near the top of the screen. No Electron, npm, Node.js, browser extension, or third-party app is required.
+Vanta is a compact Mac assistant. Ask by voice or text, share a screen when you choose, and review desktop actions before they run. Connect your own provider or use a compatible local Ollama model.
 
-**[Vanta 2.6](RELEASE-2.6.md)** · [Testing and known limits](TESTING-2.6.md)
+## Status
+
+**[Vanta 2.6](https://github.com/sulibomba8-svg/vanta/releases/tag/v2.6)** · macOS 14+ · Apple Silicon and Intel
+
+## What's new in 2.6
+
+- Search vision models across ten connection profiles, choose a same-provider fallback and check OpenRouter quota when available.
+- Distinguish authentication, billing, temporary rate limits and service failures. NVIDIA's default model now requests final-only output. Test Connection checks the selected model.
+- Review session usage and response timing, cap request attempts, or limit chat requests to OpenRouter free routes.
+- Reduce microphone meter backlog, adapt live display sampling to power and heat, and allow earlier mouse takeover during trusted screen planning.
+
+[Release notes](RELEASE-2.6.md) · [Test results and known limits](TESTING-2.6.md) · [Architecture](ARCHITECTURE-2.6.md) · [Repository audit](AUDIT-2.6.md)
 
 ## Install
 
-Download the [latest public release](https://github.com/sulibomba8-svg/vanta/releases/latest) for Apple Silicon (arm64) or Intel (x86_64). Version 2.6 packages: [Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.6/Vanta-2.6-arm64.zip) · [Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.6/Vanta-2.6-x86_64.zip). Extract the ZIP and move Vanta.app to Applications. [All releases](https://github.com/sulibomba8-svg/vanta/releases). Requires macOS 14 or newer. GitHub builds are ad-hoc signed and not Apple-notarized; macOS may ask again for permissions after a rebuilt version because ad-hoc signatures don’t provide a stable app identity. A stable signing identity is supported for local builds with `VANTA_CODESIGN_IDENTITY`.
+[Download for Apple Silicon](https://github.com/sulibomba8-svg/vanta/releases/download/v2.6/Vanta-2.6-arm64.zip) · [Download for Intel](https://github.com/sulibomba8-svg/vanta/releases/download/v2.6/Vanta-2.6-x86_64.zip)
 
-## Screen intelligence and source builds
+Extract the ZIP and move **Vanta.app** to Applications. Already installed? Open **Settings → About & updates** to check for updates.
 
-[Engineering record](ARCHITECTURE-2.6.md) · [Validation and limitations](TESTING-2.6.md) · [Roadmap](ROADMAP.md)
+GitHub builds are ad-hoc signed and aren't notarized by Apple. macOS may ask for permissions again after an update.
 
-Build on macOS 14+ with Swift development tools using `bash build-macos.sh`. The ZIP in dist matches the build architecture. Keep only one installed copy in Applications. Use the stable links above for the current public app.
+## Getting started
 
 In System Settings → Privacy & Security, enable Accessibility for native control discovery and authorized input. Enable Screen & System Audio Recording for global capture or use Select display for a scoped session. Microphone and Speech Recognition are separate voice permissions. Relaunch if macOS requests it. A new ad-hoc build can need renewed consent.
 
 Enable the eye and Settings → Vision → Use native app context and change detection. Try “Which window is active?” or “Where is the button "Play"?” The eye tooltip and expanded context line show observation activity. A missing native answer may use visual evidence and your configured provider. Disable screen text recognition to skip local OCR.
 
-## Use Vanta 2.6
+## Use Vanta
 
 - **Appearance:** choose from eleven themes and a custom accent, change island position, reply size and popup duration, or reduce popup motion. The original Midnight palette is the default. Appearance changes update the compact island, detached reply and themed Settings immediately.
 - Open **Settings → Model Hub**. Choose NVIDIA, OpenRouter, Groq, OpenAI, Claude, Gemini, DeepSeek, xAI, local Ollama or a custom HTTPS endpoint. Save the provider key in Keychain, or run Ollama locally without a key. Load and search the catalog, then select an image-capable model. Some providers may have no compatible model available. Custom catalogs must declare image input.
 - Use **Test Connection** before sharing private material. Synthetic image probes and speed comparisons consume quota. You can choose a same-provider fallback, cap request attempts per launch or restrict chat to OpenRouter free routes. Check quota where available. Set spending limits directly with your provider.
 - **Microphone:** start a hands-free voice conversation. Speak, pause briefly, and Vanta displays an animated text reply below the island. Optional native spoken replies are available in Settings → Voice (off by default), with system voice and speed selection. Choose hands-free or click-to-talk (start/send). In hands-free mode, start speaking to interrupt a spoken response — no wake phrase. On-device recognition suppresses playback-like words to reduce false interruptions; wait for Listening, then continue your command. Voice processing is best effort and depends on your microphone and language. Click the microphone as a fallback. The text reply always remains available.
-- **Eye:** opt in to screen context. With persistent system permission, Vanta captures the display containing the active application window when a request needs it. If permission is unavailable or fails, the eye can open Apple’s display picker for explicit session-scoped sharing. The selected display must contain the active target. Default capture is on demand. In 2.4, Settings → Vision → Keep a live local display session enables an optional persistent ScreenCaptureKit stream after the first screen request or local capture test, with 4/8/12 fps options. It retains at most one current local pixel buffer, samples coarse changes locally, and never continuously uploads frames. Screen images and optional locally recognized text are sent to your selected provider only during that request. Picker sharing stays on demand. Turn screen text recognition off in Vision. Use the gear → Vision → Test screen capture for a local no-upload diagnostic, or Select display to recover without repeated global permission prompts. Enable persistent screen access opens the macOS privacy pane. Vanta remembers eye and hands-free microphone choices when global access remains granted; picker authorization is session-scoped and must be selected again if lost or after relaunch.
+- **Eye:** opt in to screen context. With persistent system permission, Vanta captures the display containing the active application window when a request needs it. If permission is unavailable or fails, the eye can open Apple’s display picker for explicit session-scoped sharing. The selected display must contain the active target. Default capture is on demand. Settings → Vision → Keep a live local display session enables an optional persistent ScreenCaptureKit stream after the first screen request or local capture test, with 4/8/12 fps options. It retains at most one current local pixel buffer, samples coarse changes locally, and never continuously uploads frames. Screen images and optional locally recognized text are sent to your selected provider only during that request. Picker sharing stays on demand. Turn screen text recognition off in Vision. Use the gear → Vision → Test screen capture for a local no-upload diagnostic, or Select display to recover without repeated global permission prompts. Enable persistent screen access opens the macOS privacy pane. Vanta remembers eye and hands-free microphone choices when global access remains granted; picker authorization is session-scoped and must be selected again if lost or after relaunch.
 - **Gear:** open Settings directly from the island or menu bar, without expanding anything. **Chevron:** expand the island for typed messages, the last reply, conversation history, copy, task activity, current screen target, and Settings. Control–Option–V opens the composer when the shortcut is available. Vanta automatically recognizes task requests. In normal mode, each model-proposed action requires explicit approval. Mouse and keyboard actions require screen context, Accessibility permission, and the original target app/window/display. Native accessibility button presses are preferred where available. After input, Vanta distinguishes a dispatched action from a visible screen change; neither proves goal completion.
 - **Immediate commands** — A new request replaces the active or paused task, including a pending approval. Previously dispatched input cannot be undone. Say “pause”, “resume” or “stop”. For an independent text question, try “Meanwhile, what is 14 times 6?” or open Agent. One parallel question can run alongside one desktop task.
 - **Open apps:** say or type “Open Notes,” “Launch Safari,” or the exact installed app name. Native macOS app launching and normal exact-name quitting work without an API request or screen capture; quitting never force-closes apps, and save dialogs remain under your control. More complex model-planned tasks can propose app launching as well.
 - **Shield (Trusted Mode):** read the warning and authenticate with macOS password or Touch ID. Supported routine actions execute without individual confirmation. Unsupported, sensitive, or unverifiable actions stop the task; disable Trusted Mode to review a supported action manually. The mode expires after 30 minutes, and Stop or Quit disables it.
 - **Stop (⌃⌥Esc when available):** cancel the active request, disable Trusted Mode and turn off both the microphone and screen context. Vanta's menu-bar item also provides Clear conversation, Trusted Mode, Stop, Settings and Quit.
 
-Provider API keys are isolated by endpoint. Existing default NVIDIA keys remain accessible; older custom endpoint keys may need to be entered once again. Free quotas and available vision models vary. Choose from Vanta’s filtered image-input model list. Provider documentation: [NVIDIA](https://build.nvidia.com/), [OpenRouter](https://openrouter.ai/docs/quickstart), [Groq](https://console.groq.com/docs/openai).
+Provider API keys are isolated by endpoint. Free quotas and available vision models vary. Choose from Vanta’s filtered image-input model list. Provider documentation: [NVIDIA](https://build.nvidia.com/), [OpenRouter](https://openrouter.ai/docs/quickstart), [Groq](https://console.groq.com/docs/openai).
 
-The assistant keeps a short conversation history in memory and clears it when stopped. Enable Remember conversation in General to save recent text prompts and replies locally across launches; it is off by default. Screenshots and prompts are sent to your configured HTTPS model only when a request is made with screen context enabled. Avoid private onscreen content. Native voice recognition is on-device and depends on your installed language and microphone. Desktop actions are limited to 12 steps and stop rather than retry an identical action after no visible change; approval and validation reduce risks but do not guarantee safety.
+The assistant keeps a short conversation history in memory and clears it when stopped. Enable Remember conversation in General to save recent text prompts and replies locally across launches; it is off by default. Screenshots and prompts are sent to your configured model only when a request is made with screen context enabled. Avoid private onscreen content. Native voice recognition is on-device and depends on your installed language and microphone. Desktop actions are limited to 12 steps and stop rather than retry an identical action after no visible change; approval and validation reduce risks but do not guarantee safety.
 
 ## Local memory
 
 Settings → Memory lets you explicitly create, edit, delete and clear up to 50 short preferences. It is disabled by default and separate from conversation history. When enabled, Vanta includes at most three relevant saved preferences in the active request. Never save credentials or confidential content. Memory is not permission for automation.
 
-## Architecture (2.6)
+## Architecture
 
 The application remains one native Swift/AppKit process. ScreenEngine owns a scoped ScreenCaptureKit session and single-slot frame buffer. Local window and control questions try Accessibility first. Other requests can gather native hints alongside a masked image and regional OCR. Visual evidence remains essential for general desktop control.
 
@@ -64,19 +75,13 @@ No additional processes or dependencies are required. See [roadmap](ROADMAP.md) 
 
 Developers need only Apple Xcode Command Line Tools. Run `bash build-macos.sh`. The script builds the native executable, verifies its signature, runs local validation self-tests, and produces `dist/Vanta-<version>-<architecture>.zip`. By default it uses an ad-hoc signature; set `VANTA_CODESIGN_IDENTITY` to a signing identity from Keychain Access to build with a stable local identity. For local GUI checks, extract the ZIP and run `Vanta.app/Contents/MacOS/Vanta --layout-test` and `Vanta.app/Contents/MacOS/Vanta --startup-test` on a graphical Mac session. See the testing notes for benchmark methodology.
 
-## Status
-
-**Vanta 2.6** · [Release notes](RELEASE-2.6.md) · [Benchmark results and limitations](TESTING-2.6.md)
-
-Version 1.1 added the provider model picker, on-demand screen capture, smaller screen uploads, and the Intel compiler fix. Version 0.6.1 added eight appearance themes and tabbed settings. Version 0.6.0 added authenticated Trusted Mode, provider presets with isolated credentials, and conversation controls. Version 1.3 added the in-app stable release checker. Version 1.4 adds the official glass icon and performance improvements. Version 1.5 adds the compact interface, intelligence and model diagnostics. Version 1.6 adds optional speech, automatic wake-phrase interruption, explicit memory, multi-display targeting, safer action observations and stricter response parsing. See [1.9 release notes](RELEASE-1.9.md), [1.9 testing](TESTING-1.9.md), [1.8 release notes](RELEASE-1.8.md), [1.8 testing](TESTING-1.8.md), [1.7 release notes](RELEASE-1.7.md), [1.7 testing](TESTING-1.7.md), and [1.6 release notes](RELEASE-1.6.md).
-
 Voice input is **turn-based**, and compatible providers stream conversational replies. Response speed depends on the selected provider and model. Vanta does not execute model-generated shell commands. It is an independent project with its own interface.
 
 ## Project documentation
 
-- [Repository audit](AUDIT-2.6.md) · [Skydive comparison](SKYDIVE-RESEARCH.md)
+- [Skydive comparison](SKYDIVE-RESEARCH.md)
 
-- [Development roadmap (2.6–3.2)](ROADMAP.md)
+- [Development roadmap](ROADMAP.md)
 
 - [Release benchmarks](CONTRIBUTING.md#release-benchmarks)
 - [Changelog](CHANGELOG.md)

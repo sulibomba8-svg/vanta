@@ -80,6 +80,7 @@ jobs:
             echo "Build only. Waiting for RELEASE-$version.md before publishing."
             exit 0
           fi
+          python3 update-status.py --check
           latest_flag="--latest"
           current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
           test -n "$current"

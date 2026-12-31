@@ -48,3 +48,9 @@ Record comparable initial interface, full layout and simulated replacement times
 4. Publish the measured changes, including regressions. CI verifies the version, sample counts, fixture and production source digest. Both packages and the functional tests must pass.
 
 The fixture measures dispatch to an injected provider transport. Network latency, audio and screen capture require separate tests.
+
+## Public release summary
+
+Write plain-language bullet points in RELEASE-<version>.md. Explain visible changes, fixes, and any setup required. Run `python3 update-status.py` and commit the updated README with the release. The same bullets appear on the homepage and GitHub Releases. Keep past versions in the changelog. Review documentation links and remove stale version references.
+
+Update ROADMAP.md as requests change. Add missing items under the relevant milestone, carry unfinished work forward, and move only verified results into the current release summary. Update the release heading and notes link before refreshing the homepage.
