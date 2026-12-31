@@ -1,8 +1,8 @@
 # Changelog
 
-## 2.5 — under validation
+## 2.5 — Advanced Screen Intelligence
 
-Bounded native discovery, local window and control questions, incremental state, regional Vision OCR, overlap rejection, fresh control checks, switch verification, observation status, deferred editor creation, and provider interfaces. [Engineering report](ARCHITECTURE-2.5.md) · [Validation](TESTING-2.5.md).
+Settings opens at its final size and avoids redundant styling. Performance comparisons are advisory. Bounded native discovery, local window and control questions, incremental state, regional Vision OCR, overlap rejection, fresh control checks, switch verification, observation status, deferred editor creation, and provider interfaces. [Engineering report](ARCHITECTURE-2.5.md) · [Validation](TESTING-2.5.md).
 
 ## 2.4 — public update
 

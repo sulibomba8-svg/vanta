@@ -586,7 +586,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private let panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 170, height: 32),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private var settingsBuilt = false
-    private lazy var settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
+    private lazy var settings = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 710, height: 530),
         styleMask: [.titled, .closable], backing: .buffered, defer: true)
     private let settingsButton = NSButton()
     private let mic = NSButton(), screen = NSButton(), expandButton = NSButton(), stopButton = NSButton(), trustButton = NSButton()
@@ -1567,7 +1567,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         let selection = highlight.withAlphaComponent(0.14).cgColor
         let fill = ThemePalette.color(theme.palette.popup)
         if settings.backgroundColor != background { settings.backgroundColor = background }
-        settings.contentView?.layer?.backgroundColor = background.cgColor
+        if !navigating { settings.contentView?.layer?.backgroundColor = background.cgColor }
         if let item = settingsTabs.selectedTabViewItem {
             let index = settingsTabs.indexOfTabViewItem(item)
             for b in navButtons where !navigating || lastSelectedTab == nil || b.tag == index || b.tag == lastSelectedTab {
@@ -1585,7 +1585,12 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
                 }
             }
             if let button = view as? NSButton, button.superview !== settingsNav, button.bezelStyle == .rounded { button.contentTintColor = foreground }
-            for child in view.subviews { style(child) }
+            // Only style our controls, never AppKit’s private subviews.
+            if let stack = view as? NSStackView {
+                for child in stack.arrangedSubviews { style(child) }
+            } else if view is FlippedSettingsView {
+                for child in view.subviews { style(child) }
+            }
         }
         if let scroll = settingsTabs.selectedTabViewItem?.view as? NSScrollView, let page = scroll.documentView { style(page); (page as? FlippedSettingsView)?.reflow(width:scroll.contentSize.width) }
     }
@@ -1704,7 +1709,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
     private func buildSettings() {
         guard !settingsBuilt else { return }
         settingsBuilt = true
-        settings.setContentSize(NSSize(width:710,height:530))
+        settings.appearance = NSAppearance(named:theme.palette.dark ? .darkAqua : .aqua)
         settings.title = "Vanta Settings"
         settings.isReleasedWhenClosed = false
         settings.delegate = self
@@ -1857,7 +1862,7 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
             memoryStatus], fullWidth: [project,memoryPicker, memoryEditor, memoryStatus])
         let tabs = settingsTabs
         tabs.tabViewType = .noTabsNoBorder
-        tabs.translatesAutoresizingMaskIntoConstraints = false
+        tabs.frame = NSRect(x:185,y:8,width:521,height:516)
         tabs.addTabViewItem(models); tabs.addTabViewItem(appearance); tabs.addTabViewItem(general); tabs.addTabViewItem(voice); tabs.addTabViewItem(memory); tabs.addTabViewItem(updates)
         for tab in [vision,agentPage,performance,privacy] { tabs.addTabViewItem(tab) }
         let names = ["Intelligence","Appearance","General","Voice","Memory","About & updates","Vision","Agent","Performance","Privacy"]
@@ -1874,8 +1879,6 @@ final class Vanta: NSObject, FrameSource, NSApplicationDelegate, NSWindowDelegat
         view.wantsLayer = true
         settingsNav.frame = NSRect(x:18,y:171,width:155,height:347)
         settingsNav.autoresizingMask = [.minYMargin]
-        tabs.translatesAutoresizingMaskIntoConstraints = true
-        tabs.frame = NSRect(x:185,y:8,width:521,height:516)
         tabs.autoresizingMask = [.width,.height]
         view.addSubview(settingsNav); view.addSubview(tabs)
         settings.contentView = view

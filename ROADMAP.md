@@ -1,6 +1,6 @@
 # Vanta roadmap · 2.5–3.5
 
-These are development targets. See the validation report for current coverage. The 2.4 release remains available during 2.5 validation.
+[2.5 is available](RELEASE-2.5.md). See [validation](TESTING-2.5.md) for coverage and limitations. Versions 2.6 through 3.5 are development targets.
 
 ## Vanta 2.5 — Advanced Screen Intelligence
 

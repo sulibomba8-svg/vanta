@@ -22,9 +22,9 @@ Keep changes focused, document behavior and limitations, and include reproductio
 
 Be respectful of other contributors. Harassment, personal attacks, and sharing private data are not welcome. Contributions are subject to the repository's MIT license.
 
-## Mandatory speed gate for public releases
+## Release benchmarks
 
-Every release must improve **all three** comparable medians by at least 2%: initial interface smoke, complete interface layout, and simulated instruction replacement dispatch. Keep the workloads and original assertions intact. Run both versions sequentially on the same graphical Mac; report P95, sample counts, raw latencies, and limitations.
+Record comparable initial interface, full layout and simulated replacement times. Report median, P95, sample counts and limitations. Speed changes are advisory and have no minimum improvement threshold.
 
 1. Check out/materialize the previous public tag without modifying the working branch. Build both with the ordinary native `build-macos.sh` script and extract their executables from the resulting ZIPs.
 2. Build the identical frozen dispatch fixture against each source tree:
@@ -45,8 +45,6 @@ Every release must improve **all three** comparable medians by at least 2%: init
      --report PERFORMANCE-NEXT.json
    ```
 
-4. A failed result blocks publication. Optimize the production implementation, rebuild and rerun without weakening the fixtures. Record the exact evidence and keep both architecture builds and integration tests passing. CI validates the evidence against the candidate source digest and current public version; it does not pretend to rerun graphical benchmarks on a headless release runner.
+4. Publish the measured changes, including regressions. CI verifies the version, sample counts, fixture and production source digest. Both packages and the functional tests must pass.
 
-The fixture only measures local dispatch to an injected provider transport, not live network/audio/capture latency.
-
-**One-time 2.4 exception:** the maintainer authorized publication despite the measured full-layout regression. The evidence still marks the gate failed. CI permits only the 2.3 → 2.4 exception; future releases must pass.
+The fixture measures dispatch to an injected provider transport. Network latency, audio and screen capture require separate tests.

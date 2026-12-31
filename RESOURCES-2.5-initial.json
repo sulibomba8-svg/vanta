@@ -1,0 +1,136 @@
+{
+  "system": "26.7.3",
+  "arch": "x86_64",
+  "startup": {
+    "baseline": [
+      {
+        "seconds": 0.412497322,
+        "cpu_seconds": 0.392553,
+        "mean_cpu_percent": 95.16498145895841,
+        "peak_mb": 26.185728
+      },
+      {
+        "seconds": 0.43605718300000007,
+        "cpu_seconds": 0.418222,
+        "mean_cpu_percent": 95.9098981291176,
+        "peak_mb": 26.148864
+      },
+      {
+        "seconds": 0.42057310400000003,
+        "cpu_seconds": 0.40275099999999997,
+        "mean_cpu_percent": 95.76242421816872,
+        "peak_mb": 25.952256
+      },
+      {
+        "seconds": 0.5966055430000003,
+        "cpu_seconds": 0.43991499999999994,
+        "mean_cpu_percent": 73.73632463887445,
+        "peak_mb": 26.35776
+      },
+      {
+        "seconds": 0.5333104469999999,
+        "cpu_seconds": 0.430821,
+        "mean_cpu_percent": 80.78240402442373,
+        "peak_mb": 26.27584
+      }
+    ],
+    "candidate": [
+      {
+        "seconds": 0.16981706000000002,
+        "cpu_seconds": 0.17025,
+        "mean_cpu_percent": 100.25494493898316,
+        "peak_mb": 23.789568
+      },
+      {
+        "seconds": 0.17721454300000006,
+        "cpu_seconds": 0.175255,
+        "mean_cpu_percent": 98.89425384236098,
+        "peak_mb": 23.98208
+      },
+      {
+        "seconds": 0.179731584,
+        "cpu_seconds": 0.17522100000000002,
+        "mean_cpu_percent": 97.49037765115341,
+        "peak_mb": 23.986176
+      },
+      {
+        "seconds": 0.1758710990000001,
+        "cpu_seconds": 0.17234899999999997,
+        "mean_cpu_percent": 97.99734065458924,
+        "peak_mb": 23.896064
+      },
+      {
+        "seconds": 0.165326678,
+        "cpu_seconds": 0.16479799999999997,
+        "mean_cpu_percent": 99.6802222082996,
+        "peak_mb": 23.826432
+      }
+    ]
+  },
+  "layout": {
+    "baseline": [
+      {
+        "seconds": 1.5392035779999995,
+        "cpu_seconds": 1.537388,
+        "mean_cpu_percent": 99.88204432305449,
+        "peak_mb": 59.539456
+      },
+      {
+        "seconds": 1.603396773000001,
+        "cpu_seconds": 1.610776,
+        "mean_cpu_percent": 100.460224638359,
+        "peak_mb": 60.096512
+      },
+      {
+        "seconds": 1.811929280000001,
+        "cpu_seconds": 1.6850479999999999,
+        "mean_cpu_percent": 92.99744855384195,
+        "peak_mb": 59.777024
+      },
+      {
+        "seconds": 1.6747700810000001,
+        "cpu_seconds": 1.674761,
+        "mean_cpu_percent": 99.99945777631788,
+        "peak_mb": 60.076032
+      },
+      {
+        "seconds": 1.6697014020000012,
+        "cpu_seconds": 1.67734,
+        "mean_cpu_percent": 100.45748287633042,
+        "peak_mb": 59.84256
+      }
+    ],
+    "candidate": [
+      {
+        "seconds": 1.5387921549999994,
+        "cpu_seconds": 1.5394839999999999,
+        "mean_cpu_percent": 100.04496026300579,
+        "peak_mb": 60.66176
+      },
+      {
+        "seconds": 1.5780556400000005,
+        "cpu_seconds": 1.577846,
+        "mean_cpu_percent": 99.98671529731357,
+        "peak_mb": 61.120512
+      },
+      {
+        "seconds": 1.714626654,
+        "cpu_seconds": 1.7080110000000002,
+        "mean_cpu_percent": 99.61416358572484,
+        "peak_mb": 60.338176
+      },
+      {
+        "seconds": 1.6297114409999995,
+        "cpu_seconds": 1.6372069999999999,
+        "mean_cpu_percent": 100.45993166713005,
+        "peak_mb": 60.526592
+      },
+      {
+        "seconds": 1.6992993429999999,
+        "cpu_seconds": 1.699226,
+        "mean_cpu_percent": 99.99568392700779,
+        "peak_mb": 60.665856
+      }
+    ]
+  }
+}
